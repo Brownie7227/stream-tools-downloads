@@ -33,6 +33,7 @@ SCREEN EFFECTS (on your screen AND on stream - stack with the controls above)
   /lowhp          pulsing red screen edges + heartbeat       (20s)
   /creeper        creeper hisses, explodes, leaves a hole in your screen   (10s hole)
   /dvd            DVD-style logo bounces round the screen, new colour off every wall   (20s)
+                  (hidden on your screen while LIVE Studio or a browser is in front, so it doesn't double up on the overlay)
   /flashbang      white flash, no sound                      (5s)
                   Works like the BetterTok flashbang.py, built in: every gift restarts the flash,
                   it covers your main monitor only, http://127.0.0.1:8765/trigger and Ctrl+Alt+F trigger it,
@@ -61,12 +62,14 @@ KEYBOARD TRIGGERS (for tools that press keys, like BetterTok's "Simulate Keystro
   (these keys are swallowed while the script runs so they don't reach Fortnite)
 
 TEST PANEL: open http://127.0.0.1:8766/panel.html in a browser for a button per effect.
+            On a tablet or phone on the same Wi-Fi, use the PC's address instead (the window prints it at start,
+            like http://192.168.1.20:8766/panel.html). The first time, allow Python through Windows Firewall.
 ON-STREAM TIMER: the overlay shows which effect is running and how long is left.
   Add ?timer=bottom to the overlay link to put it at the bottom, or ?timer=off to hide it.
 ON-STREAM BANNER: the overlay also shows the "who sent what" banner (moves to the top with ?timer=bottom).
 COMBO METER: every gift fills the overlay's bar. COMBO_GOAL gifts inside COMBO_WINDOW seconds fires /chaos.
 CHAT VOTES: send chat messages to /chat (?user=NAME&text=MESSAGE, or a JSON body with the comment). Every
-  vote_every_minutes (config.json, default 5) chat gets 30s to vote. Rounds swap between 1-4 and 5-8, and the
+  vote_every_minutes (config.json, default 15) chat gets 30s to vote. Rounds swap between 1-4 and 5-8, and the
   winner is drawn by share of the votes. Votes only start once chat messages are arriving. /vote starts one now.
 GIFT STRENGTH: config.json "gift_power": {"Rose": 1, "Galaxy": 3} makes a gift's effects last that many times longer.
 GIFT MENU: shows itself on the overlay for 12s every menu_every_minutes (config.json, default 5; 0 turns it off).
@@ -76,8 +79,14 @@ The wheel, combo meter, top senders and gift menu are on the overlay only, so th
 
 PANIC KEY: F8 instantly restores your normal keys and mouse, and clears screen effects.
 
-TABBED OUT: keys and mouse only get messed with while Fortnite is the window in front. Alt-tab away and they
+TABBED OUT: keys and mouse only get messed with while a game is the window in front. Alt-tab away and they
   work normally, so you can type and use the desktop (effect timers keep counting, screen effects still show).
+
+OTHER GAMES: config.json "games" lists the games that get the effects, by the name in Task Manager's Details tab
+  (".exe" optional), plus "fullscreen" for any game that fills the screen:
+      "games": ["FortniteClient-Win64-Shipping", "VALORANT-Win64-Shipping", "fullscreen"]
+  Left out, it's Fortnite and any full-screen game. The keys are WASD, Space and Ctrl and the map is M in every
+  game. The forced emote needs Fortnite's emote wheel, so random picks and votes leave it out in other games.
 
 GIFT LOG: every gift and effect is saved to Stream Reports\\events-<date>.csv for Stream Report and Chaos Clips.
 
@@ -93,6 +102,7 @@ import csv
 import ctypes
 import ctypes.wintypes as wt
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -192,6 +202,7 @@ WHEEL_SPIN = 2.2          # mystery wheel: seconds spinning (the effect fires wh
 WHEEL_HOLD = 0.8          # seconds it stays up showing the result
 COMBO_GOAL = 10           # gifts needed to fire /chaos
 COMBO_WINDOW = 60         # ...within this many seconds
+VOTE_EVERY_MINUTES = 15     # chat votes on an effect this often (config.json "vote_every_minutes" overrides it)
 TOP_SENDER_EVERY = (300, 600)  # show the top senders every 5-10 minutes
 TOP_SENDER_SECONDS = 8    # for this long
 MENU_SHOW_SECONDS = 12    # the gift menu shows itself for this long, every menu_every_minutes (config.json)
@@ -199,7 +210,7 @@ VOTE_SECONDS = 30         # how long chat gets to vote
 VOTE_OPTIONS = 4
 VOTE_RESULT_SECONDS = 4   # the winner stays up this long
 CHAT_ALIVE_SECONDS = 300  # votes only start if a chat message arrived within this long
-NAMED_EFFECTS = {"fakeban", "bsod", "creeper"}  # these show the gifter's name inside the effect
+NAMED_EFFECTS = {"fakeban", "bsod", "creeper", "jumpscare"}  # these show the gifter's name inside the effect
 RESTART_CODE, ALREADY_RUNNING = 3, 2  # exit codes the crash restarter understands
 TOP_SENDER_COUNT = 3      # how many names
 NOT_A_GIFT = {"", "test panel"}  # never listed as a top sender (lower case)
@@ -325,9 +336,94 @@ def tap_key(scan, hold=0.05):
     send_key(scan, True)
 
 
-# ---------------- is Fortnite the window in front? ----------------
-GAME_PROCESS = "fortniteclient-win64-shipping"  # lower case, start of the .exe name
-focus = {"game": False}
+# ---------------- is a game the window in front? ----------------
+# Effects only happen while a game is the window in front. config.json "games" says which: the names Task
+# Manager's Details tab shows for them (".exe" optional, e.g. "VALORANT-Win64-Shipping"), plus "fullscreen"
+# for any app that fills the screen. Left out, it's Fortnite and any full-screen game.
+FORTNITE = "fortniteclient-win64-shipping"  # lower case, start of the .exe name
+DEFAULT_GAMES = [FORTNITE, "fullscreen"]
+FORTNITE_ONLY = {"emote"}  # needs Fortnite's emote wheel, so it's left out of random picks in other games
+# Apps that can show the overlay itself (LIVE Studio, browsers). While one is in front, the DVD logo on your
+# screen hides, so it doesn't bounce on top of the overlay's own logo. Lower case .exe names.
+OVERLAY_VIEWERS = {"tiktok live studio.exe", "brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe"}
+# Never a game, even full screen (the desktop, the Start menu, stream apps, video players)
+NEVER_GAMES = OVERLAY_VIEWERS | {
+    "explorer.exe", "searchhost.exe", "startmenuexperiencehost.exe", "shellexperiencehost.exe", "lockapp.exe",
+    "textinputhost.exe", "applicationframehost.exe", "taskmgr.exe", "discord.exe", "spotify.exe", "obs64.exe",
+    "bettertok-desktop.exe", "streamer.bot.exe", "vlc.exe", "mpc-hc64.exe", "python.exe", "pythonw.exe", "py.exe",
+    "cmd.exe", "windowsterminal.exe", "powershell.exe", "code.exe", "claude.exe",
+    "mstsc.exe", "msrdc.exe", "vmconnect.exe", "vmware.exe", "vmware-vmx.exe", "virtualboxvm.exe", "parsecd.exe",
+    "powerpnt.exe", "winword.exe", "excel.exe", "microsoft.media.player.exe", "wmplayer.exe", "mpv.exe",
+    "potplayermini64.exe", "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "slack.exe", "ms-teams.exe",
+    "notion.exe", "obsidian.exe", "photos.exe", "zoom.exe"}
+DESKTOP_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd"}
+
+
+def _game_names(value):
+    """config.json "games" (a list, or names split by commas) as lower-case names without ".exe".
+    An empty list means no games (keys and mouse are never changed); only a missing or broken setting
+    falls back to the default."""
+    if isinstance(value, str):
+        value = value.split(",")
+    if not isinstance(value, list):
+        value = DEFAULT_GAMES
+    names = [str(v).strip().lower() for v in value if str(v).strip()]
+    return [n[:-4] if n.endswith(".exe") else n for n in names]
+
+
+GAMES = _game_names(stream_config.get("games", DEFAULT_GAMES))
+ANY_FULLSCREEN = "fullscreen" in GAMES
+GAMES = [g for g in GAMES if g != "fullscreen"]
+# fortnite: the game in front (or the last one) is Fortnite, so Fortnite-only effects can come up
+focus = {"game": False, "viewer": False, "fortnite": any(g.startswith(FORTNITE) for g in GAMES) or ANY_FULLSCREEN,
+         "name": ""}  # viewer: one of OVERLAY_VIEWERS is in front. name: the game in front, for the log
+_u32 = ctypes.WinDLL("user32") if os.name == "nt" else None  # own copy, so its argtypes can't upset other calls
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT), ("rcWork", wt.RECT), ("dwFlags", wt.DWORD)]
+
+
+def _window_class(hwnd):
+    cls = ctypes.create_unicode_buffer(64)
+    user32.GetClassNameW(hwnd, cls, 64)
+    return cls.value
+
+
+def _fills_screen(hwnd):
+    """True if the window covers its monitor (a full-screen or borderless game). A maximized app doesn't count:
+    with an auto-hiding taskbar it covers the whole monitor too, which would make Word or Notepad a "game".
+    Apps keep a title bar or a resize border (WS_CAPTION / WS_THICKFRAME) even when they draw their own title
+    bar, as Electron apps do, so a maximized window with either is an app. A maximized window with neither is a
+    borderless game, whether it's a popup or a plain window. Custom-frame apps without a resize border are in
+    NEVER_GAMES."""
+    _u32.IsZoomed.argtypes = [wt.HWND]
+    _u32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
+    style = _u32.GetWindowLongW(hwnd, -16) & 0xFFFFFFFF  # GWL_STYLE
+    framed = style & 0x00C00000 == 0x00C00000 or style & 0x00040000  # WS_CAPTION, WS_THICKFRAME
+    if framed and _u32.IsZoomed(hwnd):
+        return False
+    _u32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+    _u32.MonitorFromWindow.argtypes = [wt.HWND, wt.DWORD]
+    _u32.MonitorFromWindow.restype = wt.HANDLE
+    _u32.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.POINTER(MONITORINFO)]
+    r, mi = wt.RECT(), MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
+    mon = _u32.MonitorFromWindow(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+    if not (_u32.GetWindowRect(hwnd, ctypes.byref(r)) and mon and _u32.GetMonitorInfoW(mon, ctypes.byref(mi))):
+        return False
+    m = mi.rcMonitor
+    # within 2px: display scaling can round the window and the monitor differently. A maximized window
+    # hangs about 8px past every edge, so it still doesn't match.
+    return all(abs(a - b) <= 2 for a, b in ((r.left, m.left), (r.top, m.top), (r.right, m.right), (r.bottom, m.bottom)))
+
+
+def _is_game(hwnd, exe):
+    """Does this window get the effects? exe is its lower-case .exe name, "" if Windows wouldn't say."""
+    name = exe[:-4] if exe.endswith(".exe") else exe
+    if name and any(name.startswith(g) for g in GAMES):
+        return True
+    return ANY_FULLSCREEN and exe not in NEVER_GAMES and _window_class(hwnd) not in DESKTOP_CLASSES \
+        and _fills_screen(hwnd)
 
 
 def _process_path(k32, h):
@@ -336,8 +432,45 @@ def _process_path(k32, h):
     return buf.value if k32.QueryFullProcessImageNameW(wt.HANDLE(h), 0, buf, ctypes.byref(size)) else None
 
 
-def _foreground_is_game(hwnd):
-    """True/False for that window, or None if it's one of ours (our banners must never count as tabbing out)."""
+class PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [("dwSize", wt.DWORD), ("cntUsage", wt.DWORD), ("th32ProcessID", wt.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wt.DWORD), ("cntThreads", wt.DWORD),
+                ("th32ParentProcessID", wt.DWORD), ("pcPriClassBase", ctypes.c_long), ("dwFlags", wt.DWORD),
+                ("szExeFile", ctypes.c_wchar * 260)]
+
+
+def _exe_by_pid(pid):
+    """A process's .exe name from Windows' process list, which works even when an anti-cheat won't let us
+    open the process itself. Lower case, "" if not found."""
+    k32 = ctypes.WinDLL("kernel32")
+    k32.CreateToolhelp32Snapshot.restype = wt.HANDLE
+    k32.Process32FirstW.argtypes = k32.Process32NextW.argtypes = [wt.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    snap = k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if not snap or snap == wt.HANDLE(-1).value:
+        return ""
+    try:
+        e = PROCESSENTRY32W(dwSize=ctypes.sizeof(PROCESSENTRY32W))
+        ok = k32.Process32FirstW(snap, ctypes.byref(e))
+        while ok:
+            if e.th32ProcessID == pid:
+                return e.szExeFile.lower()
+            ok = k32.Process32NextW(snap, ctypes.byref(e))
+        return ""
+    finally:
+        k32.CloseHandle(wt.HANDLE(snap))
+
+
+def _game_by_window(hwnd):
+    """For when Windows won't say which app a window is: Fortnite's own window by its look (an Unreal window
+    called Fortnite) counts as Fortnite. Anything else is "" (unknown)."""
+    title = ctypes.create_unicode_buffer(64)
+    user32.GetWindowTextW(hwnd, title, 64)
+    return FORTNITE + ".exe" if _window_class(hwnd) == "UnrealWindow" and title.value.startswith("Fortnite") else ""
+
+
+def _foreground_exe(hwnd):
+    """That window's .exe name in lower case ("" if unknown), or None if it's one of ours
+    (our banners must never count as tabbing out)."""
     pid = wt.DWORD()
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     if pid.value == os.getpid():
@@ -346,34 +479,55 @@ def _foreground_is_game(hwnd):
     k32.OpenProcess.restype = wt.HANDLE
     h = k32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not h:
-        return False
+        return _exe_by_pid(pid.value) or _game_by_window(hwnd)
     try:
-        path = _process_path(k32, h)
-        return bool(path) and os.path.basename(path).lower().startswith(GAME_PROCESS)
+        return os.path.basename(_process_path(k32, h) or "").lower()
     finally:
         k32.CloseHandle(wt.HANDLE(h))
 
 
+def effect_pool():
+    """The effects random picks, the wheel and chat votes choose from, for the game being played."""
+    return RANDOM_POOL if focus["fortnite"] else RANDOM_POOL - FORTNITE_ONLY
+
+
 def focus_watcher():
-    """Only looks the window up when the front window changes, so this costs next to nothing."""
+    """Looks the window up when the front window changes (and once a second while "fullscreen" is on, as a
+    game can go full screen after it opens), so this costs next to nothing."""
     user32.GetForegroundWindow.restype = wt.HWND
     user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
-    last = None
+    last, checked = None, 0.0
     while True:
         time.sleep(0.1)
         try:
             hwnd = user32.GetForegroundWindow()
-            if not hwnd or hwnd == last:  # no window in front happens for a moment during alt-tab
+            if not hwnd:  # no window in front happens for a moment during alt-tab
                 continue
-            last = hwnd
-            is_game = _foreground_is_game(hwnd)
-            if is_game is None or is_game == focus["game"]:
+            now = time.time()
+            if hwnd == last and not (ANY_FULLSCREEN and now - checked >= 1):
+                continue
+            exe = _foreground_exe(hwnd)
+            if exe is None:
+                last = hwnd
+                continue
+            # Couldn't tell what it is (anti-cheat can refuse for a moment while a game starts): look again
+            # next time round, instead of treating it as "not a game" until you next alt-tab.
+            last, checked = (hwnd if exe else None), now
+            focus["viewer"] = exe in OVERLAY_VIEWERS
+            is_game = _is_game(hwnd, exe)
+            if is_game:
+                focus["fortnite"] = exe.startswith(FORTNITE)
+                focus["name"] = "Fortnite" if focus["fortnite"] else (exe[:-4] if exe.endswith(".exe") else exe) \
+                    or "the game"
+            if is_game == focus["game"]:
                 continue
             focus["game"] = is_game
             with lock:
                 running = bool(active)
+                if is_game:
+                    _resync_held()  # keys held while tabbing back in follow the running remaps
             if running:
-                log(f"{time.strftime('%H:%M:%S')} - " + ("back in Fortnite, effects on" if is_game
+                log(f"{time.strftime('%H:%M:%S')} - " + (f"back in {focus['name']}, effects on" if is_game
                                                          else "tabbed out, keys and mouse back to normal"))
         except Exception:
             traceback.print_exc()
@@ -438,6 +592,7 @@ blocked = set()  # keys whose presses are ignored right now
 hotkeys_down = set()  # trigger keys currently held (so key-repeat doesn't re-trigger)
 held = {}       # physical key -> key we are sending in its place, while it is held down
 passthru = set()  # keys that must behave normally until physically released
+pressed = set()   # keys physically held right now (real presses only, not ones we or other apps send)
 move_lock = {"until": 0.0}  # keys and mouse buttons frozen until this time (forced emote)
 flash = {"count": 0, "ring": None, "creeper": None}  # flashbangs so far (the 8765 browser source watches it) + .wav paths
 rbutton = {"blocked": False}  # right-click down was swallowed, so swallow its release too
@@ -507,8 +662,26 @@ def _rebuild():
     _resync_held()
 
 
+def _physically_down(sc):
+    """True if Windows also has this key down. pressed alone could hold a key whose release the hook missed."""
+    vk = user32.MapVirtualKeyW(sc, 1)  # MAPVK_VSC_TO_VK
+    return bool(vk and user32.GetAsyncKeyState(vk) & 0x8000)
+
+
 def _resync_held():
     """A key you're holding follows the new remaps straight away, so nothing sticks. Call with the lock held."""
+    # Keys held since before this remap started (or since one ended) switch over now. Before, they only
+    # switched on their next key-repeat, which pressed the new key without letting go of the old one: in
+    # Fortnite you'd stand still, then keep walking after letting go, until something like opening the
+    # inventory reset its keys.
+    if focus["game"]:
+        for sc in list(pressed):
+            new = keymap.get(sc)
+            if new and sc not in held and _physically_down(sc):
+                send_key(sc, True)
+                send_key(new, False)
+                held[sc] = new
+                passthru.discard(sc)
     for sc, dst in list(held.items()):
         new = keymap.get(sc)
         if new == dst:
@@ -552,7 +725,7 @@ def _stop(name):
 
 def _stack(name, secs, now):
     """Add an effect on top of what's running. Call with the lock held, then _rebuild()."""
-    if name in active and active[name] > now and name != "flashbang":  # a new flashbang restarts it
+    if name in active and active[name] > now and name not in ("flashbang", "jumpscare"):  # these restart
         # same effect again: add time, up to the cap (a longer ?seconds= is never cut short)
         end = max(active[name], min(active[name] + secs, now + MAX_STACK_SECONDS))
         totals[name] += end - active[name]
@@ -596,7 +769,7 @@ def _spin_wheel(pick):
         now = time.time()
         if now < wheel["until"]:
             return False
-        others = random.sample(sorted(RANDOM_POOL - {pick}), 7)
+        others = random.sample(sorted(effect_pool() - {pick}), 7)
         at = random.randrange(8)
         others.insert(at, pick)
         wheel.update(id=wheel["id"] + 1, names=[SHORT_NAMES[n] for n in others], pick=at,
@@ -610,9 +783,9 @@ def start_vote():
     with lock:
         now = time.time()
         first = 1 + VOTE_OPTIONS if vote["first"] == 1 else 1
-        vote.update(id=vote["id"] + 1, options=random.sample(sorted(RANDOM_POOL), VOTE_OPTIONS), votes={}, first=first,
+        vote.update(id=vote["id"] + 1, options=random.sample(sorted(effect_pool()), VOTE_OPTIONS), votes={}, first=first,
                     until=now + VOTE_SECONDS, winner=None, show_until=0.0,
-                    next=now + max(1.0, _minutes("vote_every_minutes", 5)) * 60)
+                    next=now + max(1.0, _minutes("vote_every_minutes", VOTE_EVERY_MINUTES)) * 60)
         return list(vote["options"])
 
 
@@ -658,14 +831,14 @@ def finish_vote():
 def vote_loop():
     """Ends votes when time's up, and starts the next one if chat is talking."""
     # the first vote waits a full interval, instead of starting on the stream's first chat message
-    vote["next"] = max(vote["next"], time.time() + _minutes("vote_every_minutes", 5) * 60)
+    vote["next"] = max(vote["next"], time.time() + _minutes("vote_every_minutes", VOTE_EVERY_MINUTES) * 60)
     while True:
         time.sleep(0.5)
         try:
             now = time.time()
             if vote["until"] and now >= vote["until"]:
                 finish_vote()
-            every = _minutes("vote_every_minutes", 5)
+            every = _minutes("vote_every_minutes", VOTE_EVERY_MINUTES)
             if (every and not vote["until"] and now >= vote["next"] and now - chat["last"] < CHAT_ALIVE_SECONDS):
                 start_vote()
         except Exception:
@@ -721,12 +894,15 @@ def activate(name, secs=None, who=None, gift=None, mystery=False, counted=True):
     if counted and _count_gift(_clean(who)):
         threading.Timer(0.3, activate, ("chaos",), {"who": "GIFT COMBO", "counted": False}).start()
     if name == "random":  # any effect, Chaos Mode, or the wheel
-        name, mystery = _draw("random", RANDOM_POOL | {"chaos", "wheel"}), True
+        name, mystery = _draw("random", effect_pool() | {"chaos", "wheel"}), True
     if name == "wheel":
-        name, mystery = _draw("wheel", RANDOM_POOL), True
+        name, mystery = _draw("wheel", effect_pool()), True
         if _spin_wheel(name):  # the effect waits for the wheel. If it's already spinning, this gift fires right away.
             threading.Timer(WHEEL_SPIN, activate, (name, secs, who, gift), {"mystery": True, "counted": False}).start()
             return name
+    if name in FORTNITE_ONLY and not focus["fortnite"]:
+        # needs Fortnite's emote wheel: in another game the gift gets a random effect instead of nothing
+        name, mystery = _draw("random", effect_pool()), True
     if name not in EFFECTS and name not in INSTANT and name != "chaos":
         return None
     who, gift = _clean(who), _clean(gift)
@@ -833,6 +1009,10 @@ def handle_key(sc, down, flags, extra):
         threading.Thread(target=clear, args=("panic key",), daemon=True).start()
         return False
     with lock:
+        if down:
+            pressed.add(sc)
+        else:
+            pressed.discard(sc)
         game = focus["game"]  # tabbed out: new presses behave normally (releases below still undo held remaps)
         if down and game and time.time() < move_lock["until"]:
             return True  # frozen mid-emote (releases still go through)
@@ -899,8 +1079,9 @@ def handle_raw_move(dx, dy):
 
 # ---------------- effect threads ----------------
 def force_emote():
-    if not focus["game"]:
-        log(f"{time.strftime('%H:%M:%S')} - forced emote skipped, Fortnite isn't in front")
+    if not focus["game"] or not focus["fortnite"]:
+        log(f"{time.strftime('%H:%M:%S')} - forced emote skipped, "
+            + ("it only works in Fortnite" if focus["game"] else "no game is in front"))
         return
     if not emote_busy.acquire(blocking=False):
         return  # one is already playing
@@ -1155,27 +1336,119 @@ def _discord_token():
     return None
 
 
-def _discord_allowed(user_id):
-    """Counts this use against the person's daily limit. False if they're out for today."""
-    path = os.path.join(_jumpscare_folder(), "jumpscare-state.json")
-    today = time.strftime("%a %b %d %Y")  # same format the old bot.js saved, e.g. "Thu Oct 23 2026"
+_jumpscare_lock = threading.Lock()  # the Discord bot and the panel both read and write the counts
+
+
+def _jumpscare_path(file="jumpscare-state.json"):
+    return os.path.join(_jumpscare_folder(), file)
+
+
+def _jumpscare_today():
+    return time.strftime("%a %b %d %Y")  # same format the old bot.js saved, e.g. "Thu Oct 23 2026"
+
+
+def _read_json(path):
     try:
         with open(path, encoding="utf-8") as f:
-            state = json.load(f)
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
-        state = {}
-    entry = state.get(user_id) or {}
-    used = entry.get("count", 0) if entry.get("date") == today else 0
-    if used >= DISCORD_MAX_PER_DAY:
-        return False
-    state[user_id] = {"date": today, "count": used + 1}
+        return {}
+
+
+def _write_json(path, data):
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
-            json.dump(state, f, indent=2)
+            json.dump(data, f, indent=2)
     except OSError:
         pass
+
+
+def _discord_allowed(user_id, name="", avatar=None):
+    """Counts this use against the person's daily limit. False if they're out for today."""
+    with _jumpscare_lock:
+        path = _jumpscare_path()
+        today = _jumpscare_today()
+        state = _read_json(path)
+        entry = state.get(user_id) or {}
+        used = entry.get("count", 0) if entry.get("date") == today else 0
+        if used >= DISCORD_MAX_PER_DAY:
+            return False
+        state[user_id] = {"date": today, "count": used + 1, "name": name or entry.get("name", ""),
+                          "avatar": avatar or entry.get("avatar")}
+        _write_json(path, state)
+        return True
+
+
+def _discord_avatar(user_id, avatar):
+    """The person's Discord profile picture, or Discord's default one if they have none (or it wasn't saved)."""
+    uid = str(user_id)
+    if avatar and re.fullmatch(r"(a_)?[0-9a-f]{32}", str(avatar)):
+        return f"https://cdn.discordapp.com/avatars/{uid}/{avatar}.png?size=64"
+    return f"https://cdn.discordapp.com/embed/avatars/{(int(uid) >> 22) % 6 if uid.isdigit() else 0}.png"
+
+
+def jumpscare_counts():
+    """Today's Discord jumpscares per person, most used first: [{"name", "avatar", "used", "left"}]."""
+    with _jumpscare_lock:
+        state = _read_json(_jumpscare_path())
+    today = _jumpscare_today()
+    people = [{"name": e.get("name") or f"Discord user ...{str(uid)[-4:]}",  # the old bot.js didn't save names
+               "avatar": _discord_avatar(uid, e.get("avatar")), "used": e.get("count", 0), "left": max(0, DISCORD_MAX_PER_DAY - e.get("count", 0))}
+              for uid, e in state.items() if isinstance(e, dict) and e.get("date") == today and e.get("count")]
+    return sorted(people, key=lambda p: (-p["used"], p["name"].lower()))
+
+
+# "Jumpscares Reset @everyone" in the Discord channel when you reset the limits. Switched on and off from the
+# test panel, and remembered in Tiktok Jumpscare\jumpscare-settings.json.
+JUMPSCARE_RESET_MESSAGE = "Jumpscares Reset @everyone"
+
+
+def reset_announce_on():
+    return _read_json(_jumpscare_path("jumpscare-settings.json")).get("announce_reset", True)
+
+
+def set_reset_announce(on):
+    path = _jumpscare_path("jumpscare-settings.json")
+    with _jumpscare_lock:
+        settings = _read_json(path)
+        settings["announce_reset"] = bool(on)
+        _write_json(path, settings)
+    log(f"{time.strftime('%H:%M:%S')} - Discord reset message turned {'on' if on else 'off'}")
+
+
+def reset_jumpscares(source):
+    """Gives everyone their jumpscares back for today, and tells the Discord channel if that's switched on.
+    Returns True if the Discord message is being sent."""
+    with _jumpscare_lock:
+        try:
+            os.remove(_jumpscare_path())
+        except OSError:
+            pass
+    log(f"{time.strftime('%H:%M:%S')} - Discord jumpscares reset ({source})")
+    token = _discord_token()
+    if not (reset_announce_on() and token and DISCORD_CHANNEL_ID):
+        return False
+    _discord_post(token, DISCORD_CHANNEL_ID, JUMPSCARE_RESET_MESSAGE)
     return True
+
+
+def _discord_post(token, channel, text):
+    def go():
+        body = json.dumps({"content": text, "allowed_mentions": {"parse": ["everyone"]}}).encode()
+        req = urllib.request.Request(f"https://discord.com/api/v10/channels/{channel}/messages", data=body,
+                                     method="POST", headers={"Authorization": f"Bot {token}",
+                                                             "Content-Type": "application/json",
+                                                             "User-Agent": "DiscordBot (fortnite-chaos, 1.0)"})
+        try:
+            urllib.request.urlopen(req, timeout=10).close()
+        except urllib.error.HTTPError as e:
+            why = (" - give the bot Send Messages in that channel" if e.code == 403 else "")
+            log(f"{time.strftime('%H:%M:%S')} - Discord: couldn't send the reset message (error {e.code}){why}")
+        except Exception as e:
+            log(f"{time.strftime('%H:%M:%S')} - Discord: couldn't send the reset message: {e}")
+    threading.Thread(target=go, daemon=True).start()
 
 
 def _discord_react(token, channel, message, emoji):
@@ -1320,7 +1593,7 @@ def _discord_message(token, m):
         return
     author = m["author"]
     name = author.get("global_name") or author.get("username") or "Someone"
-    if not _discord_allowed(author["id"]):
+    if not _discord_allowed(author["id"], name, author.get("avatar")):
         log(f"{time.strftime('%H:%M:%S')} - Discord: {name} is out of jumpscares for today")
         _discord_react(token, m["channel_id"], m["id"], "\U0001F6AB")
         return
@@ -1633,6 +1906,8 @@ OVERLAY_HTML = """<!doctype html><html><head><meta charset="utf-8">
 #blind{background:radial-gradient(circle at 50% 50%,transparent 0 HOLEvh,#000 calc(HOLEvh + 1vh))}
 #fog{background:#fff}
 #scare{background:#000 center/cover no-repeat url(/jumpscare.png);color:red;font:bold 30vw sans-serif;align-items:center;justify-content:center}
+#scare .who{position:absolute;left:0;right:0;bottom:14vh;text-align:center;font:900 6vh 'Segoe UI',Arial,sans-serif;color:#fff;
+  text-shadow:0 0 1.2vh #000,0 0 2.4vh #f00,0 .4vh 0 #000;padding:0 4vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #flash{background:#fff}
 @font-face{font-family:Lucky;src:url(/font.ttf)}
 :root{--glass:radial-gradient(120% 90% at 100% 0%,rgba(255,59,92,.22),transparent 60%),radial-gradient(120% 90% at 0% 100%,rgba(155,107,255,.28),transparent 60%),linear-gradient(170deg,rgba(19,10,46,.94),rgba(42,15,79,.94));
@@ -1722,7 +1997,7 @@ OVERLAY_HTML = """<!doctype html><html><head><meta charset="utf-8">
 <div id="dvd" class="fx"><div id="dvdlogo">DVD<small>CHAOS VIDEO</small></div></div>
 <div id="fakeban" class="fx"><div class="ico">!</div><div class="ttl">__BAN_TITLE__</div><div class="ln"></div><div class="msg">__BAN_TEXT__</div><div class="ln"></div><div class="btn">CONTINUE</div><div class="by"></div></div>
 <div id="bsod" class="fx"><b>:(</b><p>Your PC ran into a problem and needs to restart. We're just collecting some error info, and then we'll restart for you.</p><p>20% complete</p><small>Stop code: <span id="bsodcode">TOO_MANY_GIFTS</span></small></div>
-<div id="scare" class="fx"></div><div id="flash" class="fx"></div>
+<div id="scare" class="fx"><span class="boo"></span><div class="who"></div></div><div id="flash" class="fx"></div>
 <div id="menu"></div>
 <div id="vote"></div>
 <div id="timers"></div>
@@ -1851,7 +2126,8 @@ function renderState(s){
     $('fog').style.display=fx.fog?'block':'none';
     if(fx.fog)$('fog').style.opacity=Math.min(.85,fx.fog.left/2*.85);
     $('scare').style.display=fx.jumpscare?'flex':'none';
-    $('scare').textContent=s.image?'':'BOO!';
+    $('scare').querySelector('.boo').textContent=s.image?'':'BOO!';
+    if(fx.jumpscare)$('scare').querySelector('.who').textContent=fx.jumpscare.who?'Jumpscare from '+fx.jumpscare.who:'';
     $('flash').style.display=fx.flashbang?'block':'none';
     if(fx.flashbang)$('flash').style.opacity=fx.flashbang.alpha;
     renderExtras(s);
@@ -2052,11 +2328,44 @@ button.fs{border-left-width:1px;padding:10px 14px;font-weight:700;white-space:no
 #xfs{display:none}  /* the exit button swaps in for the fullscreen one */
 :fullscreen #xfs{display:flex}
 :-webkit-full-screen #xfs{display:flex}
-/* Short screens (a tablet, a small window): everything fits on one screen, no scrolling. The top is one row,
+/* Discord jumpscares: who has used them today, with their profile pictures, down the left side */
+.app{display:flex;min-height:100vh}
+.app>main{flex:1;min-width:0}
+aside{flex:none;width:250px;height:100vh;position:sticky;top:0;display:flex;flex-direction:column;gap:10px;padding:18px 12px;
+  background:rgba(0,0,0,.22);border-right:1px solid var(--line)}
+.sideh{display:flex;align-items:center;gap:8px}
+aside h3{flex:1;margin:0;font:400 24px/1 var(--lucky);letter-spacing:1px;color:var(--gold)}
+aside .n{min-width:26px;padding:2px 8px;border-radius:99px;background:var(--accent);font-weight:700;font-size:13px;text-align:center}
+aside .hint{margin:0;color:var(--muted);font-size:12.5px;font-weight:600}
+#jslist{flex:1;min-height:0;display:flex;flex-direction:column;gap:6px;overflow:auto}
+.who{display:flex;align-items:center;gap:9px;padding:7px 9px;border-radius:12px;background:var(--card);border:1px solid var(--line)}
+.av{flex:none;position:relative;width:36px;height:36px;border-radius:50%;overflow:hidden;display:grid;place-items:center;
+  background:#5865f2;font-weight:700;font-size:16px}
+.av::before{content:attr(data-i)}  /* the first letter, under the picture, in case Discord's picture can't load */
+.av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.wt{flex:1;min-width:0}
+.who b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pips{display:flex;align-items:center;gap:4px;margin-top:3px}.pips i{width:10px;height:10px;border-radius:50%;background:var(--accent)}
+.pips i.left{background:rgba(255,255,255,.18)}
+.who small{margin-left:auto;padding-left:6px;color:var(--muted);font-weight:700;font-size:12px;white-space:nowrap}
+.who.out{opacity:.7}.who.out small{color:var(--accent)}
+.empty{color:var(--muted);text-align:center;padding:14px}
+.tog{display:flex;align-items:center;gap:8px;color:var(--muted);font-weight:600;font-size:12.5px;cursor:pointer}
+.tog input{flex:none;width:20px;height:20px;padding:0;accent-color:var(--accent)}
+aside button.off{justify-content:center;font-size:16px;padding:11px 12px}
+/* Phones: the list goes along the top instead */
+@media (max-width:640px){
+  .app{flex-direction:column}
+  aside{width:auto;height:auto;max-height:34vh;position:static;border-right:0;border-bottom:1px solid var(--line);padding:10px}
+}
+/* Tablets (any touch screen) and short windows: everything fits on one screen, no scrolling. The top is one row,
    and the buttons share whatever height is left, in colour-coded columns instead of headed sections. */
-@media (max-height:760px){
+@media (max-height:900px),(max-width:1100px),(pointer:coarse){
   /* 100% not 100vh: on phones and tablets 100vh is the height *without* the browser's toolbar, so it overflows */
   html,body{height:100%;min-height:0;overflow:hidden}
+  .app{height:100%;min-height:0}
+  aside{width:clamp(190px,22vw,250px);height:100%;padding:10px;gap:8px}
+  aside h3{font-size:20px}
   main{max-width:none;height:100%;display:flex;flex-direction:column;gap:8px;padding:8px 10px}
   .top{display:flex;align-items:center;gap:10px;flex:none}
   header{margin:0;flex:none}
@@ -2070,17 +2379,46 @@ button.fs{border-left-width:1px;padding:10px 14px;font-weight:700;white-space:no
   #status{flex:1;min-width:0;min-height:0;padding:7px 12px;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
   .legend{display:grid;grid-template-columns:auto auto auto;gap:3px 8px;flex:none;font:11px/1 'Segoe UI',Arial,sans-serif;font-weight:700;color:var(--muted)}
   .legend i{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:4px;vertical-align:-1px}
-  .groups{flex:1;min-height:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));
-    grid-auto-rows:minmax(0,1fr);gap:6px}
+  .groups{flex:1;min-height:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));
+    grid-auto-rows:minmax(0,1fr);gap:7px}
   .grid{display:contents}
-  button{padding:4px 10px;border-radius:10px;border-left-width:5px;min-height:0;overflow:hidden}
+  .groups button{padding:4px 12px;border-radius:12px;border-left-width:6px;min-height:0;overflow:hidden}
   .ic{display:none}  /* room for the words, and older tablets show some of these emoji as empty boxes */
-  .tx b,button small{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;white-space:normal}
-  .tx b{font-size:16px;line-height:1.05}
-  button small{font-size:12px;line-height:1.2;margin-top:2px}
+  .tx b,.groups button small{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;white-space:normal}
+  /* the words grow with the screen, so a big tablet gets big, easy-to-read buttons */
+  .tx b{font-size:clamp(15px,2.3vmin,22px);line-height:1.05}
+  .groups button small{font-size:clamp(11.5px,1.6vmin,15px);line-height:1.2;margin-top:2px}
   button small code{display:none}
 }
-</style></head><body><main>
+@media (max-width:640px){  /* phones: the list along the top, and the top row wraps instead of running off the side */
+  html,body{height:100%;min-height:0;overflow:hidden}
+  aside{width:auto;height:auto;max-height:30%;flex:none}
+  .app>main{flex:1;min-height:0}
+  .groups{overflow:auto;grid-auto-rows:minmax(58px,1fr)}  /* too many for one phone screen, so these scroll */
+}
+@media (max-width:900px){  /* portrait tablets and phones: the top row wraps instead of running off the side */
+  .top{flex-wrap:wrap}.bar{flex-wrap:wrap}.legend{display:none}
+  #status{flex-basis:100%}
+}
+/* Touch screens: no GPU-heavy effects. Tablets left on the panel for hours froze; big blurred gradients on a
+   fixed background, drop-shadow filters and glowing hover shadows (which stick after a tap) are the heavy parts. */
+@media (pointer:coarse),(hover:none){
+  body{background:linear-gradient(170deg,var(--bg1),var(--bg2))}
+  h1{filter:none;text-shadow:none}
+  button,button:hover{transition:none;box-shadow:none}
+  button:hover{background:var(--card)}
+  button:active{background:rgba(255,255,255,.16)}
+  button.off,button.off:hover{box-shadow:0 3px 0 #8f1328}
+}
+/* the tap-twice confirm on the reset button */
+button.off.sure{background:linear-gradient(180deg,#ffd84d,#e0a800);color:#2a0f4f;box-shadow:0 3px 0 #8a6400}
+</style></head><body><div class="app">
+<aside><div class="sideh"><h3>&#x1F47B; Jumpscares</h3><span class="n" id="jsn" title="Discord jumpscares used today">0</span></div>
+<p class="hint" id="jshint">Discord, used today. Everyone gets more at midnight.</p>
+<div id="jslist"><div class="empty">No jumpscares yet today</div></div>
+<label class="tog"><input type="checkbox" id="jsann" onchange="setAnnounce(this.checked)"> Post &ldquo;Jumpscares Reset @everyone&rdquo; in Discord when I reset</label>
+<button class="off" id="jsreset" onclick="resetJs()">Reset everyone</button>
+</aside><main>
 <div class="top">
 <header><h1>FORTNITE<br>CHAOS</h1><p class="sub">Test any effect without TikFinity. F8 still works as the panic key.</p></header>
 <div class="bar"><label for="secs">Seconds</label><input id="secs" type="number" min="1" placeholder="Seconds">
@@ -2091,7 +2429,7 @@ button.fs{border-left-width:1px;padding:10px 14px;font-weight:700;white-space:no
 LEGEND
 </div>
 <div class="groups">GROUPS</div>
-</main><script>
+</main></div><script>
 // Every request gives up after 3s, so a hung or restarted Fortnite Chaos can never leave the panel stuck:
 // it keeps retrying on its own and picks up again the moment Chaos answers.
 function get(path){
@@ -2104,22 +2442,66 @@ async function go(name){
   try{await get('/'+name+(name.includes('?')?'&':'?')+q)}catch(e){}
   status();
 }
-let fails=0,busy=false;
+let fails=0,busy=false,next=0,lastStatus='';
+function setStatus(h){if(h!==lastStatus){lastStatus=h;document.getElementById('status').innerHTML=h;}}  // only touch the page when it changed
+// One check at a time, each scheduled after the last one finishes, so slow answers can't pile up. Paused while the
+// tablet's screen is off or the tab is hidden, and slower while Fortnite Chaos isn't answering (up to every 10s),
+// so a tablet left on the panel all night isn't hammering the network.
+function schedule(ms){clearTimeout(next);if(!document.hidden)next=setTimeout(status,ms);}
 async function status(){
-  if(busy)return;busy=true;  // one check at a time, so slow answers can't pile up
-  const el=document.getElementById('status');
+  if(busy)return;busy=true;
   try{
     const s=await (await get('/status')).json();
     fails=0;
     const parts=Object.entries(s.active).map(([n,l])=>'<b>'+n+'</b> '+l+'s');
-    el.innerHTML=parts.length?'Running: '+parts.join(' &middot; '):'<span class="none">Nothing running</span>';
+    setStatus(parts.length?'Running: '+parts.join(' &middot; '):'<span class="none">Nothing running</span>');
+    if(s.jumpscares)showJs(s.jumpscares);
   }catch(e){
     fails++;
-    el.innerHTML='<span class="none">'+(fails<3?'Reconnecting...':'Fortnite Chaos is not answering - still trying')+'</span>';
+    setStatus('<span class="none">'+(fails<3?'Reconnecting...':'Fortnite Chaos is not answering - still trying')+'</span>');
   }
   busy=false;
+  schedule(fails?Math.min(10000,1000*2**Math.min(fails,4)):1000);
 }
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)status();});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimeout(next);else status();});
+// Discord jumpscare counter: who has used how many today, plus the reset button and the @everyone toggle
+const esc=t=>String(t).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');  // names come from Discord, so never as HTML
+let jsKey='';
+function showJs(j){
+  document.getElementById('jsn').textContent=j.people.reduce((a,p)=>a+p.used,0);
+  const ann=document.getElementById('jsann');if(document.activeElement!==ann)ann.checked=j.announce;
+  const key=JSON.stringify(j.people);if(key===jsKey)return;jsKey=key;
+  document.getElementById('jslist').innerHTML=j.people.length?j.people.map(p=>
+    '<div class="who'+(p.left?'':' out')+'"><span class="av" data-i="'+esc((Array.from(p.name.trim())[0]||'?').toUpperCase())+'">'+
+    (p.avatar?'<img src="'+esc(p.avatar)+'" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">':'')+
+    '</span><div class="wt"><b>'+esc(p.name)+'</b><span class="pips">'+
+    '<i></i>'.repeat(Math.min(p.used,j.max))+'<i class="left"></i>'.repeat(p.left)+'<small>'+
+    (p.left?p.left+' left':'all used')+'</small></span></div></div>').join(''):'<div class="empty">No jumpscares yet today</div>';
+  if(!jsSaid)document.getElementById('jshint').textContent='Discord, used today, '+j.max+' each. Everyone gets more at midnight.';
+}
+let jsSaid=false;  // true for a few seconds after a reset, so the "Reset." message stays up
+async function post(path){
+  const c=new AbortController(),t=setTimeout(()=>c.abort(),3000);
+  try{return await (await fetch(path,{method:'POST',cache:'no-store',signal:c.signal})).json()}catch(e){return null}finally{clearTimeout(t)}
+}
+// Tap twice to reset, instead of a confirm() popup: popups block the whole page, and on a fullscreen tablet
+// they can open hidden behind it, leaving the panel frozen.
+let sureTimer=0;
+async function resetJs(){
+  const b=document.getElementById('jsreset'),ann=document.getElementById('jsann').checked;
+  if(!b.classList.contains('sure')){
+    b.classList.add('sure');b.textContent=ann?'Tap again - posts @everyone':'Tap again to reset';
+    clearTimeout(sureTimer);sureTimer=setTimeout(()=>{b.classList.remove('sure');b.textContent='Reset everyone';},4000);
+    return;
+  }
+  clearTimeout(sureTimer);b.classList.remove('sure');b.textContent='Reset everyone';
+  const r=await post('/jumpscares/reset?user=Test+panel');
+  document.getElementById('jshint').textContent=!r?'Fortnite Chaos is not answering - try again':
+    r.announced?'Reset. Posted in Discord.':'Reset. Nothing posted in Discord.';
+  jsSaid=true;setTimeout(()=>{jsSaid=false;jsKey='';},6000);
+  jsKey='';status();
+}
+async function setAnnounce(on){await post('/jumpscares/announce?on='+(on?1:0));status();}
 function fullscreen(){  // browsers only allow this from a tap, so it's a button
   const d=document.documentElement,f=d.requestFullscreen||d.webkitRequestFullscreen;
   const p=f&&f.call(d);if(p&&p.catch)p.catch(()=>{});
@@ -2130,7 +2512,7 @@ function exitFullscreen(){
 }
 if(!(document.documentElement.requestFullscreen||document.documentElement.webkitRequestFullscreen))
   document.getElementById('fs').style.display='none';
-status();setInterval(status,1000);
+status();
 </script></body></html>'''.replace("GROUPS", "".join(
     "<div class='sh' style='--c:%s'><h2>%s</h2><span></span></div><div class='grid' style='--c:%s'>%s</div>" % (
         PANEL_COLORS.get(title, "#9b6bff"), title, PANEL_COLORS.get(title, "#9b6bff"), "".join(
@@ -2211,9 +2593,13 @@ def _creator_handle(parsed):
     return str(_find(parsed, "username") or "").strip().lower()
 
 
-OTHER_ROUTES = ["off", "status", "menu", "topsender", "chat", "vote", "follow"]  # routes that don't fire an effect
+OTHER_ROUTES = ["off", "status", "menu", "topsender", "chat", "vote", "follow", "jumpscares"]  # routes that don't fire an effect
 ROUTES = sorted(RANDOM_POOL) + ["random", "wheel", "chaos"] + OTHER_ROUTES
 ACTIVATE_ROUTES = set(ROUTES) - set(OTHER_ROUTES)
+# Routes with Discord names in them, or that can post @everyone in Discord. Only the panel (same address),
+# scripts and tools that aren't a web page get these: other websites open in your browser can't call or read
+# them, and no CORS headers go out on them. The effect routes stay open to web pages, as TikFinity needs.
+PRIVATE_ROUTES = {"status", "jumpscares", "jumpscares/reset", "jumpscares/announce"}
 
 
 # Files the overlay and panel load: address -> (file name, type, what to say if it's missing)
@@ -2224,23 +2610,147 @@ ASSET_FILES = {
 }
 
 
-class ChaosServer(ThreadingHTTPServer):
-    request_queue_size = 64  # the default 5 could refuse the panel while overlays and webhooks connect at once
+class ExclusiveServer(ThreadingHTTPServer):
+    """A server that owns its port outright. Python's HTTP server normally sets SO_REUSEADDR, which on Windows
+    lets a second copy open the same port without an error, so "already running" was never caught and two
+    copies fought over the webhooks. Exclusive use makes the second copy's bind fail, as main() expects."""
+    allow_reuse_address = False
     daemon_threads = True
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+class ChaosServer(ExclusiveServer):
+    request_queue_size = 64  # the default 5 could refuse the panel while overlays and webhooks connect at once
+
+    def verify_request(self, request, client_address):
+        # It listens on the home network so the test panel opens on a tablet, but only this PC and devices on
+        # the same home network get in: anything from the internet side is dropped before it's read.
+        try:
+            ip = ipaddress.ip_address(client_address[0])
+        except ValueError:
+            return False
+        return ip.is_loopback or ip.is_private
+
+
+class MIB_IPADDRROW(ctypes.Structure):
+    _fields_ = [("dwAddr", wt.DWORD), ("dwIndex", wt.DWORD), ("dwMask", wt.DWORD), ("dwBCastAddr", wt.DWORD),
+                ("dwReasmSize", wt.DWORD), ("unused1", wt.USHORT), ("wType", wt.USHORT)]
+
+
+class MIB_IFROW(ctypes.Structure):
+    _fields_ = [("wszName", ctypes.c_wchar * 256), ("dwIndex", wt.DWORD), ("dwType", wt.DWORD),
+                ("dwMtu", wt.DWORD), ("dwSpeed", wt.DWORD), ("dwPhysAddrLen", wt.DWORD), ("bPhysAddr", ctypes.c_ubyte * 8)]
+    _fields_ += [(n, wt.DWORD) for n in (
+        "dwAdminStatus", "dwOperStatus", "dwLastChange", "dwInOctets", "dwInUcastPkts", "dwInNUcastPkts",
+        "dwInDiscards", "dwInErrors", "dwInUnknownProtos", "dwOutOctets", "dwOutUcastPkts", "dwOutNUcastPkts",
+        "dwOutDiscards", "dwOutErrors", "dwOutQLen", "dwDescrLen")]
+    _fields_ += [("bDescr", ctypes.c_char * 256)]
+
+
+VIRTUAL_ADAPTER_WORDS = ("vpn", "tap-", "tap ", "tun", "wireguard", "wintun", "virtual", "hyper-v", "vethernet",
+                         "vmware", "virtualbox", "loopback", "zerotier", "tailscale", "hamachi", "openvpn")
+
+
+def _virtual_ips():
+    """The addresses on VPN and virtual adapters (a tablet on your Wi-Fi can't reach those)."""
+    out = set()
+    try:
+        ip = ctypes.WinDLL("iphlpapi")
+        size = wt.ULONG(0)
+        ip.GetIpAddrTable(None, ctypes.byref(size), False)
+        buf = ctypes.create_string_buffer(size.value)
+        if ip.GetIpAddrTable(buf, ctypes.byref(size), False):
+            return out
+        count = ctypes.cast(buf, ctypes.POINTER(wt.DWORD))[0]
+        rows = ctypes.cast(ctypes.addressof(buf) + 4, ctypes.POINTER(MIB_IPADDRROW))
+        for i in range(count):
+            row = MIB_IFROW(dwIndex=rows[i].dwIndex)
+            if ip.GetIfEntry(ctypes.byref(row)):
+                continue
+            descr = row.bDescr[:row.dwDescrLen].decode("utf-8", "ignore").lower()
+            if row.dwType in (23, 53, 131) or any(w in descr for w in VIRTUAL_ADAPTER_WORDS):  # PPP, virtual, tunnel
+                out.add(socket.inet_ntoa(struct.pack("<I", rows[i].dwAddr)))
+    except (OSError, AttributeError, ValueError):
+        pass
+    return out
+
+
+def lan_ips():
+    """This PC's home-network addresses (like 192.168.1.20), the likeliest Wi-Fi one first. A VPN or a virtual
+    adapter (Hyper-V, WSL, VirtualBox) adds addresses a tablet can't reach, so all of them are listed."""
+    found, route = [], None
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))  # picks the route out; nothing is sent
+            route = s.getsockname()[0]
+            found.append(route)
+    except OSError:
+        pass
+    try:
+        found += [a[4][0] for a in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)]
+    except OSError:
+        pass
+    ips = []
+    for ip in found:
+        try:
+            a = ipaddress.ip_address(ip)
+        except ValueError:
+            continue
+        if a.is_private and not (a.is_loopback or a.is_link_local) and ip not in ips:
+            ips.append(ip)
+    # Order: real adapters before VPN and virtual ones, 192.168 first (home routers almost always), then the
+    # one the PC's traffic goes out of, and addresses ending in .1 last: that's the router's own number, so on a
+    # PC it's a virtual adapter (VirtualBox 192.168.56.1, VMware, Hyper-V)
+    virtual = _virtual_ips()
+    return sorted(ips, key=lambda ip: (ip in virtual, ip.endswith(".1"), not ip.startswith("192.168."), ip != route))
+
+
+def _local_host(host):
+    """True if a request's Host header names this PC or the home network: 127.0.0.1, localhost, a home-network
+    address or this PC's name. Anything else is a website's domain pointed at us (DNS rebinding)."""
+    host = (host or "").strip().lower()
+    host = host.rsplit(":", 1)[0] if host.count(":") == 1 or host.startswith("[") else host  # drop the port
+    host = host.strip("[]")
+    pc = socket.gethostname().lower()
+    if host in ("localhost", pc, pc + ".local", pc + ".lan"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_loopback or ip.is_private
 
 
 class Handler(BaseHTTPRequestHandler):
     timeout = 20  # a client that stops sending or reading mid-request frees its thread instead of hanging forever
+    private = False  # set per request: a PRIVATE_ROUTES reply goes out without CORS headers
 
     def log_message(self, *a):
         pass
+
+    def _same_site(self):
+        """True if this request is from the panel itself, or from something that isn't a web page (a .bat,
+        curl, Stream Doctor). False if another website in a browser sent it."""
+        host = self.headers.get("Host")
+        if host and not _local_host(host):  # no Host at all: an old tool, not a browser (browsers always send it)
+            return False
+        site = (self.headers.get("Sec-Fetch-Site") or "").lower()
+        if site and site not in ("same-origin", "none"):
+            return False
+        origin = self.headers.get("Origin")
+        return not origin or origin.lower() == "http://" + (self.headers.get("Host") or "").lower()
 
     def _send(self, code, body, ctype):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Private-Network", "true")
+        if not self.private:
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Private-Network", "true")
         self.send_header("Content-Length", str(len(body)))  # LIVE Studio's Link source was only reliable with this
         self.end_headers()
         self.wfile.write(body)
@@ -2251,6 +2761,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         name = u.path.strip("/").lower()
+        self.private = name in PRIVATE_ROUTES
+        if self.private and not self._same_site():
+            log(f"{time.strftime('%H:%M:%S')} - blocked /{name} from another website "
+                f"({self.headers.get('Origin') or self.headers.get('Host') or 'unknown'})")
+            return self._reply(403, {"error": "only the test panel can use this"})
         if name in ("overlay", "overlay.html"):  # LIVE Studio only accepts links that end like a file/domain
             return self._send(200, OVERLAY_HTML.encode(), "text/html")
         if name in ("panel", "panel.html"):
@@ -2315,7 +2830,20 @@ class Handler(BaseHTTPRequestHandler):
                 now = time.time()
                 status = {"active": {n: max(0, round(e - now)) for n, e in active.items()},
                           "discord": discord_status["state"], "bettertok": bettertok_status["state"]}
+            status["jumpscares"] = {"people": jumpscare_counts(), "max": DISCORD_MAX_PER_DAY,
+                                    "announce": reset_announce_on()}
             self._reply(200, status)
+        elif name == "jumpscares":
+            self._reply(200, {"people": jumpscare_counts(), "max": DISCORD_MAX_PER_DAY, "announce": reset_announce_on()})
+        elif name in ("jumpscares/reset", "jumpscares/announce"):
+            if self.command != "POST":  # changes things (and can ping @everyone), so a stray link visit can't
+                return self._reply(405, {"error": "use POST"})
+            if name == "jumpscares/reset":
+                self._reply(200, {"ok": True, "announced": reset_jumpscares(_clean(who) or "test panel")})
+            else:
+                on = (q.get("on") or ["1"])[0] == "1"
+                set_reset_announce(on)
+                self._reply(200, {"ok": True, "announce": on})
         elif name in ACTIVATE_ROUTES:
             # BetterTok webhooks always send a JSON body, and only gift events name a gift. So a body
             # without a gift is a follow, share or likes goal: it fires the effect but doesn't fill the
@@ -2369,6 +2897,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_OPTIONS(self):
         self.send_response(204)
+        if urlparse(self.path).path.strip("/").lower() in PRIVATE_ROUTES:  # no go-ahead for other websites
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, HEAD, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "*")
@@ -2603,6 +3134,8 @@ def run_popups():
     else:
         tk.Label(wins["jumpscare"], text="BOO!", font=("Segoe UI", 200, "bold"), fg="#ff0000",
                  bg="#000000").place(relx=0.5, rely=0.5, anchor="center")
+    scare_by = tk.Label(wins["jumpscare"], text="", font=("Segoe UI", max(18, int(sh * .045)), "bold"),
+                        fg="#ffffff", bg="#000000", padx=int(sh * .02))  # who sent it, along the bottom
 
     # Fake ban: laid out like Fortnite's error box. Sizes are pixels on a 1080p screen, scaled by u.
     ban = tk.Canvas(wins["fakeban"], width=sw, height=sh, bg="#14507f", highlightthickness=0)
@@ -2726,7 +3259,7 @@ def run_popups():
         wins[n].attributes("-alpha", 1.0)
     EXTRA_WINDOWS = {"lowhp": ("lowhp2", "lowhp3"), "creeper": ("creeper_face",)}
 
-    state = {"hide_at": 0.0, "heart_at": 0.0, "creeper_stage": "", "dvd_corner": -1}
+    state = {"hide_at": 0.0, "heart_at": 0.0, "creeper_stage": "", "dvd_corner": -1, "dvd_shown": None}
     screens = {}  # effect name -> start data while it is on screen
 
     mci = ctypes.windll.winmm.mciSendStringW
@@ -2754,6 +3287,11 @@ def run_popups():
         elif name == "bsod":
             bsod_code.config(text=f"Stop code: {_stop_code(who)}")
         if name == "jumpscare":
+            if who:
+                scare_by.config(text=f"Jumpscare from {who}")
+                scare_by.place(relx=0.5, rely=0.93, anchor="center")
+            else:
+                scare_by.place_forget()
             play(sound)
         elif name == "lowhp":
             play(heartbeat)
@@ -2766,6 +3304,9 @@ def run_popups():
             state["creeper_stage"] = "fuse"
             show(hwnds["creeper_face"])
             return  # the hole only appears when it blows
+        elif name == "dvd":
+            state["dvd_shown"] = None  # poll() shows it, unless LIVE Studio or a browser is in front
+            return
         show(hwnds[name])
         for extra in EXTRA_WINDOWS.get(name, ()):
             show(hwnds[extra])
@@ -2841,6 +3382,14 @@ def run_popups():
                     update_creeper(spent[n])
                 elif n == "dvd" and started:
                     update_dvd(spent[n], started)
+                    # While LIVE Studio or a browser is in front, the overlay's own logo is the one to watch,
+                    # so this one hides instead of bouncing a second logo on top of it
+                    want = not focus["viewer"]
+                    if state["dvd_shown"] != want:
+                        state["dvd_shown"] = want
+                        (show if want else hide)(hwnds["dvd"])
+                        if want and state["hide_at"]:
+                            show(banner)  # keep the banner above it
             if new and state["hide_at"]:
                 show(banner)  # keep the banner above the effects
         except Exception:
@@ -2867,9 +3416,16 @@ def main():
 
     # Refuse to start if another copy is already running (two copies cancel each other's
     # key remaps, and the old copy would silently keep receiving the webhooks).
-    try:
-        server = ChaosServer(("127.0.0.1", PORT), Handler)
-    except OSError:
+    server = None
+    for attempt in range(3):  # after a crash restart the old copy may take a moment to let go of the port
+        try:
+            server = ChaosServer(("0.0.0.0", PORT), Handler)  # home network too, so the panel opens on a tablet
+            break
+        except OSError:
+            if "--restarted" not in sys.argv or attempt == 2:
+                break
+            time.sleep(1)
+    if server is None:
         print(f"\nERROR: another copy of Fortnite Chaos is already running (port {PORT} is taken).")
         print("Close the other window, or run:  taskkill /f /im python.exe   then start this again.")
         input("\nPress Enter to close...")
@@ -2911,7 +3467,7 @@ def main():
     threading.Thread(target=vote_loop, daemon=True).start()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        flash_server = ThreadingHTTPServer(("127.0.0.1", FLASHBANG_PORT), FlashbangHandler)
+        flash_server = ExclusiveServer(("127.0.0.1", FLASHBANG_PORT), FlashbangHandler)
         threading.Thread(target=flash_server.serve_forever, daemon=True).start()
     except OSError:
         print(f"WARNING: port {FLASHBANG_PORT} is taken - close flashbang.py so its links come here.")
@@ -2921,6 +3477,11 @@ def main():
     print("  effects: " + ", ".join(ROUTES))
     print(f"  viewer overlay (LIVE Studio Link source): http://127.0.0.1:{PORT}/overlay.html")
     print(f"  test panel (open in a browser): http://127.0.0.1:{PORT}/panel.html")
+    ips = lan_ips()
+    if ips:
+        print(f"  test panel on a tablet or phone (same Wi-Fi): http://{ips[0]}:{PORT}/panel.html")
+        for ip in ips[1:3]:
+            print(f"    (or, if that one doesn't open: http://{ip}:{PORT}/panel.html)")
     if not _find_file("jumpscare.png"):
         print("  note: no jumpscare.png found, /jumpscare will show BOO! instead")
     wav = _find_file("jumpscare.wav")

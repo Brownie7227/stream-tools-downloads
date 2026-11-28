@@ -13,7 +13,8 @@
   "gift_icons": {},
   "gift_power": {},
   "menu_every_minutes": 5,
-  "vote_every_minutes": 5,
+  "vote_every_minutes": 15,
+  "games": ["FortniteClient-Win64-Shipping", "fullscreen"],
   "start_stream": {
     "fortnite_chaos": true,
     "game_boost": true

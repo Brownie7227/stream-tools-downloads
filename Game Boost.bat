@@ -284,13 +284,15 @@ $streamProcs = @(Get-Process -Name $StreamFirst)
 if (-not $streamProcs) { Write-Host '  TikTok LIVE Studio is not open - run Game Boost after it is to give the stream priority' -ForegroundColor Yellow }
 elseif (-not $Admin -and -not $Test) { Write-Host '  Skipped giving the stream priority (needs admin)' -ForegroundColor Yellow }
 else {
-    $raised = 0
+    $raised = 0; $already = 0
     foreach ($p in $streamProcs) {
-        if ($p.PriorityClass -in 'High', 'AboveNormal', 'RealTime') { continue }  # Start Stream may already have set High
+        if ($p.PriorityClass -in 'High', 'AboveNormal', 'RealTime') { $already++; continue }  # Start Stream may already have set High
         if (-not $Test) { try { $p.PriorityClass = 'AboveNormal' } catch { continue } }
         $raised++
     }
-    Write-Host "  Stream gets priority over Fortnite: raised $raised LIVE Studio processes (others were already raised)" -ForegroundColor Green
+    $verb = if ($Test) { 'would raise' } else { 'raised' }
+    $extra = if ($already) { " ($already already raised)" } else { '' }
+    Write-Host "  Stream gets priority over Fortnite: $verb $raised LIVE Studio processes$extra" -ForegroundColor Green
 }
 
 # 3. pause Windows services (needs admin)
@@ -304,12 +306,22 @@ if (-not $Admin -and -not $Test) {
     foreach ($name in $Services.Keys) {
         if ((Get-Service $name).Status -ne 'Running') { continue }
         if (-not $Test) {
+            # -Force also stops services that depend on this one, so note those too, or undo never restarts them
+            $deps = @((Get-Service $name).DependentServices | Where-Object Status -eq 'Running' | ForEach-Object { $_.Name })
             Stop-Service $name -Force
-            if ((Get-Service $name).Status -ne 'Stopped') { Write-Host "  Couldn't pause $($Services[$name])" -ForegroundColor Yellow; continue }
-            if ($paused -notcontains $name) { $paused += $name }
+            $stopped = (Get-Service $name).Status -eq 'Stopped'
+            # the service first, then its dependents, so undo starts them in that order. Dependents are noted
+            # even if the service itself wouldn't stop, as -Force may have stopped them anyway.
+            $noted = @(); if ($stopped) { $noted += $name }; $noted += $deps
+            foreach ($n in $noted) {
+                if ($paused -notcontains $n -and (Get-Service $n).Status -ne 'Running') { $paused += $n }
+            }
+            if (-not $stopped) { Write-Host "  Couldn't pause $($Services[$name])" -ForegroundColor Yellow; continue }
         }
         Write-Host "  $(if ($Test) { 'Would pause' } else { 'Paused' }) $($Services[$name])" -ForegroundColor Green
     }
+    # nothing left to put back (a reboot already did): drop the old list, so Start Stream doesn't warn about it
+    if (-not $paused -and -not $Test) { Remove-Item $State }
     if ($paused -and -not $Test) {
         New-Item -ItemType Directory -Force (Split-Path $State) | Out-Null
         $paused | Set-Content $State

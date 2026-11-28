@@ -20,11 +20,13 @@ exit /b
 
 :findpy
 set "PY="
-where py >nul 2>nul && (set "PY=py" & exit /b)
-where python >nul 2>nul && (set "PY=python" & exit /b)
+:: "--version" as well, because "where python" also finds Windows' fake python.exe that only opens the Microsoft Store
+where py >nul 2>nul && py --version >nul 2>nul && (set "PY=py" & exit /b)
+where python >nul 2>nul && python --version >nul 2>nul && (set "PY=python" & exit /b)
 for %%P in (
     "%LOCALAPPDATA%\Programs\Python\Launcher\py.exe"
     "%WINDIR%\py.exe"
+    "%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
     "%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
     "%ProgramFiles%\Python312\python.exe"
 ) do if exist %%P (set "PY=%%~P" & exit /b)

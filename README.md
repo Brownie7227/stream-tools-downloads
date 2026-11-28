@@ -30,6 +30,9 @@ No GitHub account needed.
      `http://127.0.0.1:8766/random` picks a random effect.
 
 To try every effect without sending gifts, open `http://127.0.0.1:8766/panel.html` while it's running.
+On a tablet or phone on the same Wi-Fi, open the address the Fortnite Chaos window prints at start instead (like
+`http://192.168.1.20:8766/panel.html`). The first time, Windows asks whether to let Python through the firewall:
+allow it. Only devices on your home network can reach it.
 **F8 is the panic key:** it turns everything off.
 
 ### BetterTok live events
@@ -82,6 +85,7 @@ because it can hold your Discord token and BetterTok key.
 | `gift_icons` | Which gift picture shows beside an effect, like `{"random": "rose.png"}` |
 | `apps` | The apps `Start Stream.bat` opens and `End Stream.bat` offers to close |
 | `start_stream` | Whether `Start Stream.bat` runs Fortnite Chaos and Game Boost |
+| `games` | The games Fortnite Chaos works in, by their name in Task Manager's Details tab, like `["FortniteClient-Win64-Shipping", "VALORANT-Win64-Shipping"]`. Add `"fullscreen"` for any game that fills the screen. Left out, it's Fortnite and any full-screen game |
 
 In paths, use double backslashes: `C:\\Users\\you\\file.lnk`
 
@@ -91,6 +95,14 @@ Fortnite Chaos expects WASD, Space to jump, Left Ctrl to crouch, B for emotes an
 different, change them under `Your Fortnite binds` near the top of `fortnite_chaos.py`.
 
 Updates replace that file, so you'd need to change them again after each update.
+
+### Other games
+
+Fortnite Chaos works in any game that uses WASD, Space, Ctrl and M. Put the game in `games` (setup has a box for
+it), or leave **Any full-screen game too** ticked. That means any app filling the screen, apart from browsers,
+video players, Office, stream apps and the like, so close other full-screen apps while you're live. Keys and mouse are only changed while that game is the window
+in front. The forced emote needs Fortnite's emote wheel, so random picks and chat votes leave it out in other
+games. Some anti-cheats ban fake input, so check the game's rules first.
 
 ### Your own pictures and sounds
 
@@ -113,7 +125,8 @@ Each is a webhook: `http://127.0.0.1:8766/<name>`
 - **Controls (these stack):** `invert` `rotate` `jumpswap` `noscope` `invertmouse` `sensitivity`
 - **Aim and map:** `lookdown` `lookup` `spin` `mapspam` `emote`
 - **Screen:** `blind` `fog` `jumpscare` `flashbang` `fakeban` `bsod` `blink` `lowhp` `creeper` `dvd` (a logo bounces
-  round the screen, new colour off every wall, and everyone finds out if it hits a corner)
+  round the screen, new colour off every wall, and everyone finds out if it hits a corner. On your own screen it
+  hides while LIVE Studio or a browser is in front, so it doesn't double up when you're watching the overlay)
 - **Random:** `random` picks any effect, `chaos` or `wheel`. `wheel` spins for one effect. `chaos` runs two controls.
   Any effect can come up, but the longer one hasn't, the more likely it gets, and the last one never comes straight back
 - **Chat votes:** rounds swap between 1-4 and 5-8, so leftover messages don't count. The winner is drawn by share of

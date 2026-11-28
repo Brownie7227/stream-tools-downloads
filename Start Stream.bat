@@ -62,7 +62,18 @@ if ($Settings.fortnite_chaos -eq $false) { Write-Host '  Fortnite Chaos is turne
 elseif ($chaos.Count -eq 1) { Write-Host '  Fortnite Chaos already running' -ForegroundColor Gray }
 else {
     if ($chaos.Count -gt 1) {  # duplicates cancel each other out - restart with just one
-        $chaos | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+        # Close each whole copy: its crash restarter's --child python (which holds the port) and its window too,
+        # not just the restarter, or the child keeps running and the new copy finds the port taken.
+        foreach ($c in $chaos) {
+            $root = $c
+            for ($up = 0; $up -lt 2; $up++) {  # cmd /k -> py.exe -> python.exe
+                $parent = Get-CimInstance Win32_Process -Filter "ProcessId = $($root.ParentProcessId)"
+                if (-not $parent) { break }
+                if ($parent.Name -eq 'py.exe' -or ($parent.Name -eq 'cmd.exe' -and $parent.CommandLine -match 'fortnite_chaos')) { $root = $parent }
+                else { break }
+            }
+            taskkill /T /F /PID $root.ProcessId | Out-Null
+        }
         Start-Sleep -Milliseconds 500
     }
     Start-Process cmd -ArgumentList '/k', "title Fortnite Chaos && cd /d `"$Programs`" && py -3 fortnite_chaos.py"
@@ -89,9 +100,11 @@ if ($usesLiveStudio) {
 Write-Host ''
 Write-Host '  Waiting for TikTok LIVE Studio...' -ForegroundColor Gray
 $done = 0
+$opened = $false
 for ($i = 0; $i -lt 60; $i++) {
     $procs = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*TikTok LIVE Studio*' }
     if ($procs -and ($procs | Where-Object { $_.MainWindowHandle -ne 0 })) {
+        $opened = $true
         Start-Sleep -Seconds 3  # let it finish opening all its helper processes
         $procs = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*TikTok LIVE Studio*' }
         foreach ($p in $procs) { try { $p.PriorityClass = 'High'; $done++ } catch { } }
@@ -100,6 +113,9 @@ for ($i = 0; $i -lt 60; $i++) {
     Start-Sleep -Seconds 1
 }
 if ($done) { Write-Host "  TikTok LIVE Studio set to High priority ($done processes)" -ForegroundColor Green }
+# LIVE Studio runs as admin, so this window (not admin) isn't allowed to change its priority
+elseif ($opened -and $Settings.game_boost -ne $false) { Write-Host '  TikTok LIVE Studio is open - Game Boost (as admin) gives it priority next' -ForegroundColor Gray }
+elseif ($opened) { Write-Host '  TikTok LIVE Studio is open, but High priority needs admin - run focus_tiktok_live_studio.bat as admin' -ForegroundColor Yellow }
 else { Write-Host "  TikTok LIVE Studio didn't open within a minute - run focus_tiktok_live_studio.bat later for High priority" -ForegroundColor Yellow }
 }
 
@@ -108,7 +124,7 @@ $boost = Join-Path $Programs 'Game Boost.bat'
 if ($Settings.game_boost -eq $false) { Write-Host '  Game Boost is turned off in setup' -ForegroundColor Gray }
 else {
     try { Start-Process $boost -Verb RunAs -ErrorAction Stop; Write-Host '  Started Game Boost (as admin)' -ForegroundColor Green }
-    catch { Start-Process cmd -ArgumentList '/c', "`"$boost`" noadmin"; Write-Host '  Started Game Boost without admin (admin prompt was declined)' -ForegroundColor Yellow }
+    catch { Start-Process cmd -ArgumentList '/c', "`"`"$boost`" noadmin`""; Write-Host '  Started Game Boost without admin (admin prompt was declined)' -ForegroundColor Yellow }
 }
 
 Write-Host ''

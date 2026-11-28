@@ -135,8 +135,34 @@ def random_gifts(config):
     return ", ".join(g for g, effect in gifts.items() if str(effect).strip("/").lower() == "random")
 
 
+DEFAULT_GAMES = ["FortniteClient-Win64-Shipping", "fullscreen"]  # same as fortnite_chaos.py's
+
+
+def saved_games(config):
+    """The games Fortnite Chaos works in, as (names split by commas, any full-screen game too?)."""
+    games = config.get("games", DEFAULT_GAMES)
+    if isinstance(games, str):
+        games = games.split(",")
+    if not isinstance(games, list):
+        games = DEFAULT_GAMES
+    names = [str(g).strip() for g in games if str(g).strip()]
+    return ", ".join(n for n in names if n.lower() != "fullscreen"), any(n.lower() == "fullscreen" for n in names)
+
+
+def games_setting(names, any_fullscreen):
+    """config.json "games" from the window's box and tick: the names, plus "fullscreen" if ticked."""
+    games = []
+    for n in names.split(","):
+        n = n.strip()
+        if n.lower().endswith(".exe"):
+            n = n[:-4]
+        if n and n.lower() != "fullscreen" and n.lower() not in (g.lower() for g in games):
+            games.append(n)
+    return games + (["fullscreen"] if any_fullscreen else [])
+
+
 def build_config(existing, apps, chaos, boost, clips, reports, recordings, token, channel,
-                 bettertok_key=None, bettertok_gifts=None, bettertok_follow=None):
+                 bettertok_key=None, bettertok_gifts=None, bettertok_follow=None, games=None):
     """The new config.json. Anything not on this window is kept as it was."""
     config = dict(existing)
     config["apps"] = apps
@@ -158,6 +184,8 @@ def build_config(existing, apps, chaos, boost, clips, reports, recordings, token
         config["bettertok_gifts"] = gifts
     if bettertok_follow is not None:
         config["bettertok_follow"] = "random" if bettertok_follow else ""
+    if games is not None:
+        config["games"] = games
     return config
 
 
@@ -385,6 +413,14 @@ class Wizard:
         self.boost = self.tk.BooleanVar(value=settings.get("game_boost", True))
         self.ttk.Checkbutton(box, text="Fortnite Chaos", variable=self.chaos).grid(sticky="w")
         self.ttk.Checkbutton(box, text="Game Boost (asks before closing anything)", variable=self.boost).grid(sticky="w")
+        names, fullscreen = saved_games(self.config)
+        self.ttk.Label(box, text="Games Fortnite Chaos works in (names from Task Manager's Details tab, "
+                                 "split by commas)").grid(sticky="w", pady=(10, 2))
+        self.games = self.tk.StringVar(value=names)
+        self.ttk.Entry(box, textvariable=self.games).grid(sticky="ew", ipady=2)
+        self.any_fullscreen = self.tk.BooleanVar(value=fullscreen)
+        self.ttk.Checkbutton(box, text="Any full-screen game too", variable=self.any_fullscreen).grid(
+            sticky="w", pady=(4, 0))
 
     # ---- folders
     def _folder_row(self, box, row, label, key, default_name):
@@ -500,6 +536,10 @@ class Wizard:
             if not folder or not os.path.isabs(folder):
                 self.messagebox.showerror("Stream Tools setup", f"Choose a full folder path for {label}.")
                 return
+        if not games_setting(self.games.get(), self.any_fullscreen.get()) and not self.messagebox.askyesno(
+                "Stream Tools setup", "No games are picked, so Fortnite Chaos won't change your keys or mouse in "
+                "any game (screen effects still show).\n\nSave anyway?"):
+            return
         try:
             os.makedirs(clips, exist_ok=True)
             os.makedirs(reports, exist_ok=True)
@@ -507,7 +547,8 @@ class Wizard:
                     for r in self.rows if r["ticked"].get()]
             new = build_config(self.config, apps, self.chaos.get(), self.boost.get(), clips, reports,
                                list(self.recordings.get(0, "end")), self.token.get(), self.channel.get(),
-                               self.bt_key.get(), self.bt_gifts.get(), self.bt_follow.get())
+                               self.bt_key.get(), self.bt_gifts.get(), self.bt_follow.get(),
+                               games_setting(self.games.get(), self.any_fullscreen.get()))
             self.changed = new != self.config
             if self.changed:
                 save_config(new, self.config_path)
