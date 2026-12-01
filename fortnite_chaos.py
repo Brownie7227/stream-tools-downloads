@@ -48,6 +48,7 @@ SPECIALS
   /wheel          spins a wheel on the overlay (3s), then fires what it lands on
   /chaos          CHAOS MODE: two control effects at once
   /off            turns everything off
+  /party          smart-light party only, no screen effect (20s, or ?seconds=) - e.g. for a new superfan
   /status         what's running
   /menu           shows or hides the gift menu on the overlay (also ?show=1 or ?show=0)
   /topsender      shows the top senders on the overlay right now
@@ -90,6 +91,11 @@ OTHER GAMES: config.json "games" lists the games that get the effects, by the na
 
 GIFT LOG: every gift and effect is saved to Stream Reports\\events-<date>.csv for Stream Report and Chaos Clips.
 
+SMART LIGHTS: with the Tuya Lights Stream Deck plugin running, effects also play on the room lights
+  (flashbang: lights out, then a slow fade back; low HP: red heartbeat; DVD: the logo's colour; creeper:
+  green hiss, white boom, smoking embers; and more). A Stream Deck key set to "Chaos light effects on / off"
+  turns them off mid-stream. config.json "lights_url": "" turns it off here.
+
 DISCORD JUMPSCARE (replaces the old Node.js bot.js - no Node needed any more):
   "!jumpscare" in your Discord channel fires /jumpscare, max 3 per person per day.
   The bot token and channel are read from config.json (or "Tiktok Jumpscare\\discord_token.txt", or the old bot.js).
@@ -119,7 +125,7 @@ import time
 import traceback
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
 import stream_config
 
@@ -196,6 +202,7 @@ FLASHBANG_PORT = 8765     # the old flashbang.py's port, so existing TikFinity l
 FLASH_HOLD = 1.2          # seconds of full white
 FLASH_FADE = 4.0          # fade out time
 FLASH_VOLUME = 0.5        # 0.0 - 1.0 (it's loud, start low!)
+JUMPSCARE_VOLUME = 1.15   # jumpscare sound boost (1.0 = as recorded); a limiter stops it distorting. Needs ffmpeg.
 FLASH_HOTKEY_SCAN = 0x21  # F, pressed together with Ctrl+Alt
 
 WHEEL_SPIN = 2.2          # mystery wheel: seconds spinning (the effect fires when it stops)
@@ -257,6 +264,12 @@ MOUSEEVENTF_MOVE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP = 0x0001, 0x0002, 0x0
 WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP = 0x0201, 0x0202, 0x0204, 0x0205
 WM_MOUSEWHEEL, WM_INPUT = 0x020A, 0x00FF
 WM_APP_MOUSEHOOK = 0x8001  # tells the hook thread which mouse hooks to have on
+WM_APP_REHOOK = 0x8002     # tells the hook thread to put hooks back (wParam: 1 = keyboard, 2 = mouse)
+WM_APP_DROPHOOK = 0x8003   # test only (/hooks/test): drops the keyboard hook the way Windows does
+WM_MOUSEMOVE = 0x0200
+PROBE = 0x46434B50   # marks the watchdog's test key / mouse nudge, which our hooks swallow
+PROBE_VK = 0xE8      # an unassigned key, so a test key that slips past a dead hook does nothing
+HOOK_CHECK_SECONDS = 3  # how often the watchdog checks the hooks while a game is in front
 
 ULONG_PTR = ctypes.c_size_t
 
@@ -309,8 +322,8 @@ class RAWINPUT(ctypes.Structure):
 user32 = ctypes.windll.user32 if os.name == "nt" else None
 
 
-def _send_key_input(vk, scan, flags):
-    inp = INPUT(type=1, u=_INPUTUNION(ki=KEYBDINPUT(vk, scan, flags, 0, MAGIC)))
+def _send_key_input(vk, scan, flags, extra=MAGIC):
+    inp = INPUT(type=1, u=_INPUTUNION(ki=KEYBDINPUT(vk, scan, flags, 0, extra)))
     user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
 
 
@@ -318,8 +331,8 @@ def send_key(scan, up):
     _send_key_input(0, scan, KEYEVENTF_SCANCODE | (KEYEVENTF_KEYUP if up else 0))
 
 
-def send_mouse(flags, dx=0, dy=0):
-    inp = INPUT(type=0, u=_INPUTUNION(mi=MOUSEINPUT(dx, dy, 0, flags, 0, MAGIC)))
+def send_mouse(flags, dx=0, dy=0, extra=MAGIC):
+    inp = INPUT(type=0, u=_INPUTUNION(mi=MOUSEINPUT(dx, dy, 0, flags, 0, extra)))
     user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
 
 
@@ -376,7 +389,8 @@ ANY_FULLSCREEN = "fullscreen" in GAMES
 GAMES = [g for g in GAMES if g != "fullscreen"]
 # fortnite: the game in front (or the last one) is Fortnite, so Fortnite-only effects can come up
 focus = {"game": False, "viewer": False, "fortnite": any(g.startswith(FORTNITE) for g in GAMES) or ANY_FULLSCREEN,
-         "name": ""}  # viewer: one of OVERLAY_VIEWERS is in front. name: the game in front, for the log
+         "name": "", "front": ""}  # viewer: one of OVERLAY_VIEWERS is in front. name: the game in front, for the log
+# front: the app in front right now (its .exe name), so the log can say what took you out of the game
 _u32 = ctypes.WinDLL("user32") if os.name == "nt" else None  # own copy, so its argtypes can't upset other calls
 
 
@@ -513,6 +527,7 @@ def focus_watcher():
             # Couldn't tell what it is (anti-cheat can refuse for a moment while a game starts): look again
             # next time round, instead of treating it as "not a game" until you next alt-tab.
             last, checked = (hwnd if exe else None), now
+            focus["front"] = exe or _window_class(hwnd) or "an unknown app"
             focus["viewer"] = exe in OVERLAY_VIEWERS
             is_game = _is_game(hwnd, exe)
             if is_game:
@@ -528,7 +543,7 @@ def focus_watcher():
                     _resync_held()  # keys held while tabbing back in follow the running remaps
             if running:
                 log(f"{time.strftime('%H:%M:%S')} - " + (f"back in {focus['name']}, effects on" if is_game
-                                                         else "tabbed out, keys and mouse back to normal"))
+                                                         else f"tabbed out to {focus['front']}, keys and mouse back to normal"))
         except Exception:
             traceback.print_exc()
 
@@ -597,7 +612,49 @@ move_lock = {"until": 0.0}  # keys and mouse buttons frozen until this time (for
 flash = {"count": 0, "ring": None, "creeper": None}  # flashbangs so far (the 8765 browser source watches it) + .wav paths
 rbutton = {"blocked": False}  # right-click down was swallowed, so swallow its release too
 hook_thread_id = {"id": 0}
+hook_seen = {"kb": 0.0, "mouse": 0.0}  # when each hook last swallowed the watchdog's test event
+hook_info = {"mouse_on": False, "rehooks": 0, "last_rehook": 0.0}  # kept up to date by the hook thread
 emote_busy = threading.Lock()
+
+# ---------------- smart lights ----------------
+# Effects also play on the Tuya bulbs through the Tuya Lights Stream Deck plugin's local API (flashbang = lights
+# out then a slow fade back, low HP = red heartbeat, DVD = the logo's colour, and so on). config.json
+# "lights_url": "" turns it off. If the plugin isn't running nothing happens, it just checks again later.
+LIGHTS_URL = (stream_config.get("lights_url", "http://127.0.0.1:8790") or "").rstrip("/")
+PARTY_SECONDS = 20  # /party (superfan light party) length when the link has no ?seconds=
+LIGHTS_RETRY = 30  # seconds to wait before trying again after the plugin didn't answer
+_lights_q = queue.Queue()
+
+
+def lights(action, **params):
+    """Tell the lights plugin about an effect (never blocks: a worker thread sends it)."""
+    if LIGHTS_URL:
+        _lights_q.put((action, params))
+
+
+def _lights_extra(name):
+    """Extra details some light effects need to stay in step with the screen. Call with the lock held."""
+    d = data.get(name) or {}
+    if name == "dvd":
+        return {"x0": round(d.get("x0", 0), 4), "y0": round(d.get("y0", 0), 4)}
+    if name == "spin":
+        return {"dir": d.get("dir", 1)}
+    return {}
+
+
+def _lights_worker():
+    # No proxy lookup: plain urlopen checks the Windows proxy settings on every call (up to ~30ms spikes).
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    down_until = 0.0
+    while True:
+        action, params = _lights_q.get()
+        if time.time() < down_until and action == "start":
+            continue
+        try:
+            opener.open(f"{LIGHTS_URL}/fx/{action}?{urlencode(params)}", timeout=0.5).read()
+            down_until = 0.0
+        except Exception:
+            down_until = time.time() + LIGHTS_RETRY
 popups = queue.Queue()  # (headline, detail) messages for the on-screen banner
 stream_banner = {"id": 0, "head": "", "detail": "", "icon": None, "until": 0.0}  # same banner, for viewers (overlay.html)
 late_credit = {}  # effect -> (headline, detail, icon) to announce when it ends
@@ -708,16 +765,24 @@ def _sync_mouse_hook():
 def _start(name, end):
     """Turn an effect on. Call with the lock held."""
     data[name] = EFFECTS[name]()
+    if name == "jumpscare":
+        data[name]["img"] = _pick_jumpscare()
+        data[name]["id"] = random.randrange(1 << 30)  # tells the overlay to start the clip again
+        if data[name]["img"] in jumpscare_seconds:
+            end = time.time() + jumpscare_seconds[data[name]["img"]]
     active[name] = end
     totals[name] = end - time.time()
     if name == "flashbang":
         flash["count"] += 1
+    lights("start", name=name, seconds=round(end - time.time(), 2), **_lights_extra(name))
     if name in EFFECT_THREADS:
         threading.Thread(target=EFFECT_THREADS[name], daemon=True).start()
 
 
-def _stop(name):
+def _stop(name, why="replaced"):
     """Turn an effect off and undo anything it is holding. Call with the lock held."""
+    if name in active:
+        lights("stop", name=name, why=why)
     active.pop(name, None)
     data.pop(name, None)
     totals.pop(name, None)
@@ -730,6 +795,7 @@ def _stack(name, secs, now):
         end = max(active[name], min(active[name] + secs, now + MAX_STACK_SECONDS))
         totals[name] += end - active[name]
         active[name] = end
+        lights("start", name=name, seconds=round(end - now, 2))
     else:
         if name in ("lookdown", "lookup"):
             _stop("lookup" if name == "lookdown" else "lookdown")  # they'd just fight
@@ -774,6 +840,7 @@ def _spin_wheel(pick):
         others.insert(at, pick)
         wheel.update(id=wheel["id"] + 1, names=[SHORT_NAMES[n] for n in others], pick=at,
                      until=now + WHEEL_SPIN + WHEEL_HOLD)
+    lights("start", name="wheel", seconds=WHEEL_SPIN)
     return True
 
 
@@ -915,6 +982,7 @@ def activate(name, secs=None, who=None, gift=None, mystery=False, counted=True):
     left = None
     if name in INSTANT:
         threading.Thread(target=INSTANT_ACTIONS[name], daemon=True).start()
+        lights("start", name=name, seconds=EMOTE_LOCK_SECONDS)
         label = EFFECT_NAMES[name]
         logged = name
     elif name == "chaos":
@@ -925,6 +993,7 @@ def activate(name, secs=None, who=None, gift=None, mystery=False, counted=True):
             for n in picks:
                 _stack(n, secs, now)
             _rebuild()
+        lights("start", name="chaos", seconds=3)  # a rainbow strobe burst, then the picks' own light cues
         left = secs
         label = "CHAOS MODE: " + " + ".join(EFFECT_NAMES[n] for n in picks)
         logged = "chaos:" + "+".join(picks)
@@ -948,13 +1017,19 @@ def activate(name, secs=None, who=None, gift=None, mystery=False, counted=True):
             late_credit[name] = (headline, detail, icon)
     elif name not in SILENT:  # jumpscare and flashbang are their own popup
         announce(headline, detail, icon)
-    log(f"{time.strftime('%H:%M:%S')} - {headline}: {detail}")
+    # Key and mouse effects only work while the game is in front. Say so, so a "nothing happened" is explainable.
+    hands_on = name in CONTROL | MOVES or name == "chaos"  # (a forced emote logs its own "skipped" line)
+    away = "" if focus["game"] or not hands_on else \
+        f" [not in game: {focus['front'] or 'another app'} in front - starts when you click back into the game]"
+    log(f"{time.strftime('%H:%M:%S')} - {headline}: {detail}{away}")
     log_event(who, gift, logged, EMOTE_LOCK_SECONDS if left is None else left, mystery)
     return name
 
 
 def clear(why="timer", names=None):
     """Turn off the given effects (default: all of them)."""
+    if names is None and why != "timer":
+        lights("stop", name="party", why=why)  # panic/off also ends a superfan light party (not in `active`)
     with lock:
         if why != "timer":
             move_lock["until"] = 0.0
@@ -962,7 +1037,7 @@ def clear(why="timer", names=None):
         if not names:
             return
         for n in names:
-            _stop(n)
+            _stop(n, why)
         _rebuild()
         credits = [late_credit.pop(n) for n in names if n in late_credit]
     _sync_mouse_hook()
@@ -984,6 +1059,9 @@ def _ctrl_alt_held():
 
 def handle_key(sc, down, flags, extra):
     """Called for every keypress. Returns True if the key should be swallowed."""
+    if extra == PROBE:  # the watchdog's test key: proves the hook is still on, and no app ever sees it
+        hook_seen["kb"] = time.time()
+        return True
     if extra == MAGIC:
         return False
     if sc == FLASH_HOTKEY_SCAN and (down and _ctrl_alt_held() or not down and sc in hotkeys_down):
@@ -1163,6 +1241,55 @@ def spin():
 EFFECT_THREADS = {"spin": spin, "mapspam": map_spam,
                   "lookdown": lambda: pin_aim("lookdown", LOOK_PUSH),
                   "lookup": lambda: pin_aim("lookup", -LOOK_PUSH)}
+
+
+# ---------------- hook watchdog ----------------
+# Windows quietly removes a keyboard or mouse hook that takes too long to answer (about a second), with no error.
+# Then key swaps, the Ctrl+Alt+F flashbang hotkey and no-scope stop working while the banner, log and lights carry on as normal.
+# So while a game is in front, a test key (and a zero-distance mouse nudge while the mouse hook is on) goes out
+# (1px and back) every few seconds. Our hooks swallow them, so no app sees them. If one goes missing twice in a row, the hook
+# thread puts that hook back. Only while a game is in front: test keys could stop the PC going to sleep.
+_hook_missed = {"kb": 0, "mouse": 0}
+
+
+def check_hooks(strikes=2):
+    """Sends the test events and puts back any hook that missed `strikes` checks in a row.
+    Returns {"kb": True/False, "mouse": True/False (only while the mouse hook is on)}."""
+    tid = hook_thread_id["id"]
+    if not tid:
+        return {}
+    mouse = hook_info["mouse_on"]
+    sent = time.time()
+    _send_key_input(PROBE_VK, 0, KEYEVENTF_KEYUP, PROBE)
+    if mouse:  # 1px and straight back: Windows drops a 0px move before the hook. Both are swallowed; past a
+        send_mouse(MOUSEEVENTF_MOVE, 1, 0, PROBE)  # dead hook they still add up to no movement
+        send_mouse(MOUSEEVENTF_MOVE, -1, 0, PROBE)
+    time.sleep(1.0)
+    result, redo = {}, 0
+    for kind, bit, on in (("kb", 1, True), ("mouse", 2, mouse)):
+        if not on:
+            _hook_missed[kind] = 0
+            continue
+        result[kind] = ok = hook_seen[kind] >= sent
+        _hook_missed[kind] = 0 if ok else _hook_missed[kind] + 1
+        if _hook_missed[kind] >= strikes:
+            _hook_missed[kind] = 0
+            redo |= bit
+    if redo:
+        user32.PostThreadMessageW(tid, WM_APP_REHOOK, redo, 0)
+    return result
+
+
+def hook_watchdog():
+    while True:
+        time.sleep(HOOK_CHECK_SECONDS)
+        try:
+            if focus["game"]:
+                check_hooks()
+            else:
+                _hook_missed.update(kb=0, mouse=0)
+        except Exception:
+            traceback.print_exc()
 
 
 def watcher():
@@ -1602,6 +1729,56 @@ def _discord_message(token, m):
     _discord_react(token, m["channel_id"], m["id"], "✅")
 
 
+# TikTok viewers can use the Discord jumpscare too: "!jumpscare" in TikTok chat (from the BetterTok live feed),
+# or a BetterTok command action sending a webhook to /command/jumpscare. Either way it's treated exactly like
+# one typed in Discord: same effect, same label, and the same 3-a-day limit per person, shown in the panel's list.
+TIKTOK_COMMAND_REPEAT_SECONDS = 10  # the same viewer's command arriving from the live feed AND a webhook fires once
+_tiktok_recent = {}
+# Only superfans (TikTok's paid LIVE subscribers) can use it. BetterTok puts "is_subscriber" (true/false) and
+# "subscriber_level" (0 when not one) on every comment: https://bettertok.app/developer-api. Not "is_fan_club_member":
+# the fan club is free to join. config.json "superfans" (a list of @handles) lets someone in by hand.
+# handles: only the viewer's unique id / @handle, never a display name - anyone can change their display name
+# to a listed superfan's handle.
+def _is_superfan(data, handles=()):
+    extra = {str(n).strip().lstrip("@").lower() for n in (stream_config.get("superfans") or []) if str(n).strip()}
+    if any(str(i).strip().lstrip("@").lower() in extra for i in handles if i):
+        return True
+    flag = _first(data, ("is_subscriber", "issubscriber"))
+    if str(flag).strip().lower() in ("true", "1", "yes"):
+        return True
+    try:
+        return float(_first(data, ("subscriber_level", "subscriberlevel")) or 0) > 0
+    except ValueError:
+        return False
+
+
+def tiktok_jumpscare(ids, name, source, data=None, handles=()):
+    """A TikTok viewer's !jumpscare. ids: their viewer id / @handle / name, most reliable first. handles: only
+    their unique id / @handle, for config.json's "superfans" list. data: everything BetterTok sent about it, to
+    check they're a superfan. Returns "fired", "out" (used all 3 today),
+    "not superfan", "repeat" (same command seen twice) or "no viewer"."""
+    uid = next((str(i).strip().lower() for i in ids if i and str(i).strip()), "")
+    name = _clean(name) or _clean(uid) or "Someone"
+    if not uid:
+        log(f"{time.strftime('%H:%M:%S')} - TikTok !jumpscare ({source}) skipped: no viewer name in it")
+        return "no viewer"
+    if not _is_superfan(data, handles):
+        log(f"{time.strftime('%H:%M:%S')} - TikTok: {name} isn't a superfan, no jumpscare ({source})")
+        return "not superfan"
+    now = time.time()
+    with _jumpscare_lock:
+        if now - _tiktok_recent.get(uid, 0) < TIKTOK_COMMAND_REPEAT_SECONDS:
+            return "repeat"
+        _tiktok_recent[uid] = now
+    if not _discord_allowed("tiktok:" + uid, name):
+        log(f"{time.strftime('%H:%M:%S')} - TikTok: {name} is out of jumpscares for today ({source})")
+        return "out"
+    log(f"{time.strftime('%H:%M:%S')} - TikTok: {name} used !jumpscare ({source})")
+    threading.Thread(target=activate, args=(DISCORD_EFFECT,),
+                     kwargs={"who": name, "gift": "a Discord jumpscare", "counted": False}, daemon=True).start()
+    return "fired"
+
+
 def discord_bot():
     token = _discord_token()
     if not token or not DISCORD_CHANNEL_ID:
@@ -1648,6 +1825,10 @@ def _bettertok_effect(route):
 
 _follows_today = {"date": "", "keys": set()}  # lower-case follower ids/names whose follow already fired today
 _dedupe_lock = threading.Lock()
+# BetterTok's own test buttons send these made-up @handles in a webhook's "username". They fire every time, so
+# testing a follow action works more than once a day. Matched exactly, capitals and all: real TikTok @handles are
+# lower case, so no real viewer can match, and display names ("Preview User") never count - anyone can pick one.
+TEST_HANDLES = {"PreviewUser", "TestUser"}
 
 
 def _keys(names):
@@ -1669,9 +1850,11 @@ def _seed_follows():
         pass
 
 
-def follow_is_repeat(names):
+def follow_is_repeat(names, test=False):
     """True if this viewer's follow already fired today (refollowing, or the webhook and live feed both
-    sending it). Otherwise remembers them and returns False."""
+    sending it). Otherwise remembers them and returns False. test: a BetterTok test (see _is_test_viewer)."""
+    if test:
+        return False  # a BetterTok test, never remembered
     keys = _keys(names)
     with _dedupe_lock:
         _seed_follows()
@@ -1681,14 +1864,14 @@ def follow_is_repeat(names):
     return False
 
 
-def on_follow(names, who, source):
+def on_follow(names, who, source, test=False):
     """Fire config.json's "bettertok_follow" effect for a new follower. Follows come from the live feed and
     from a BetterTok webhook (/follow) - BetterTok's test follow only goes to webhooks. Each viewer fires
     once a day, so unfollow + follow again doesn't fire another one."""
     name = _bettertok_effect(stream_config.get("bettertok_follow", ""))
     if not name:
         return None
-    if follow_is_repeat(names):
+    if follow_is_repeat(names, test):
         log(f"{time.strftime('%H:%M:%S')} - follow from {who or 'someone'} ({source}) already fired today, skipped")
         return None
     # a follow isn't a gift: no combo meter, no top sender
@@ -1725,7 +1908,11 @@ def _bettertok_event(evt):
     elif kind == "follow":
         on_follow([d.get("viewer_id"), d.get("viewer_username"), d.get("display_name")], who, "live feed")
     elif kind == "comment":
-        add_chat(_clean(who), d.get("comment") or "")  # chat votes
+        text = d.get("comment") or ""
+        if text.strip().lower() == DISCORD_COMMAND:  # "!jumpscare" in TikTok chat works like it does in Discord
+            tiktok_jumpscare([d.get("viewer_id"), d.get("viewer_username"), d.get("display_name")], who, "TikTok chat",
+                             evt, handles=[d.get("viewer_id"), d.get("viewer_username")])
+        add_chat(_clean(who), text)  # chat votes
 
 
 def _bettertok_session(key):
@@ -1782,6 +1969,113 @@ def _find_file(name):
         if os.path.isfile(path):
             return path
     return None
+
+
+# Jumpscare clips: every .gif, .webm, .mp4 (or .png) in assets\jumpscares is one; each jumpscare plays a random
+# one (never the same one twice in a row), over the game - see-through parts stay see-through. The jumpscare lasts
+# as long as the clip (up to JUMPSCARE_MAX_SECONDS), and a video's own sound is played instead of jumpscare.wav.
+# With that folder empty, the single jumpscare.png is used, then "BOO!". Videos need ffmpeg.
+JUMPSCARE_DIR = os.path.join(HERE, "assets", "jumpscares")
+JUMPSCARE_TYPES = {".png": "image/png", ".gif": "image/gif", ".webm": "video/webm", ".mp4": "video/mp4"}
+JUMPSCARE_MAX_SECONDS = 4.0
+JUMPSCARE_FPS = 24  # desktop overlay frame rate cap for videos
+jumpscare_seconds = {}  # clip file -> how long it plays, filled in as the clips load
+_last_scare = {"img": None}
+
+
+_scare_list = {"at": 0.0, "files": []}
+
+
+def _jumpscare_images():
+    """The clip files, re-read at most every 5 seconds: the overlay asks up to 20 times a second, sometimes while
+    holding the lock the keyboard hook waits on, and a slow hook gets removed by Windows."""
+    now = time.time()
+    if now - _scare_list["at"] > 5:
+        try:
+            files = sorted(f for f in os.listdir(JUMPSCARE_DIR) if os.path.splitext(f)[1].lower() in JUMPSCARE_TYPES)
+        except OSError:
+            files = []
+        _scare_list.update(at=now, files=files)
+    return list(_scare_list["files"])
+
+
+def _ffmpeg(name="ffmpeg"):
+    import shutil
+    return shutil.which(name)
+
+
+def _clip_frames(path, max_w, max_h):
+    """Decodes a jumpscare clip for the desktop overlay with ffmpeg: yields (PPM frame, seconds shown) per frame,
+    scaled to fit max_w x max_h, with see-through parts turned into the overlay's see-through colour (#ff00ff).
+    Works for GIFs, PNGs and videos; WebM alpha is kept by asking for the libvpx decoder."""
+    exe = _ffmpeg()
+    if not exe:
+        raise RuntimeError("ffmpeg isn't installed, so the desktop overlay can't play jumpscare clips")
+    probe = subprocess.run([_ffmpeg("ffprobe") or "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                            "stream=codec_name,width,height", "-of", "csv=p=0", path],
+                           capture_output=True, text=True, creationflags=0x08000000).stdout.strip().split(",")
+    codec, w, h = probe[0], int(probe[1]), int(probe[2])
+    k = min(max_w / w, max_h / h)  # fit the screen; small GIFs get blown up with hard pixels
+    w, h = int(w * k) // 2 * 2, int(h * k) // 2 * 2
+    dec = ["-c:v", "libvpx-vp9"] if codec == "vp9" else ["-c:v", "libvpx"] if codec == "vp8" else []
+    graph = (f"[0:v]fps={JUMPSCARE_FPS},scale={w}:{h}:flags={'neighbor' if k > 1.5 else 'bicubic'},format=rgba,"
+             f"lut=a=if(gte(val\\,128)\\,255\\,0)[fg];color=c=0xff00ff:s={w}x{h}:r={JUMPSCARE_FPS},format=rgb24[bg];"
+             f"[bg][fg]overlay=shortest=1:format=rgb,format=rgb24")  # rgb all the way, so the key colour stays exact
+    proc = subprocess.Popen([exe, "-v", "error", *dec, "-i", path, "-t", str(JUMPSCARE_MAX_SECONDS), "-an",
+                             "-filter_complex", graph, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=0x08000000)
+    head, size = b"P6 %d %d 255\n" % (w, h), w * h * 3
+    try:
+        while True:
+            buf = proc.stdout.read(size)
+            if len(buf) < size:
+                break
+            yield head + buf, 1 / JUMPSCARE_FPS
+    finally:
+        proc.kill()
+
+
+def _clip_sound(path):
+    """A video clip's own sound as a temp .wav, or None if it has none."""
+    if os.path.splitext(path)[1].lower() not in (".webm", ".mp4") or not _ffmpeg():
+        return None
+    import tempfile
+    out = os.path.join(tempfile.gettempdir(), "chaos-scare-" + hashlib.md5(path.encode()).hexdigest()[:10] + ".wav")
+    r = subprocess.run([_ffmpeg(), "-v", "error", "-y", "-i", path, "-t", str(JUMPSCARE_MAX_SECONDS), "-vn",
+                        *_boost_filter(), out], capture_output=True, creationflags=0x08000000)
+    return out if r.returncode == 0 and os.path.isfile(out) and os.path.getsize(out) > 1000 else None
+
+
+def _boost_filter():
+    """ffmpeg audio filter that makes a jumpscare JUMPSCARE_VOLUME times louder. The sounds already peak at full
+    volume, so a limiter squashes the peaks instead of letting them clip and crackle."""
+    if JUMPSCARE_VOLUME == 1.0:
+        return []
+    return ["-af", f"volume={JUMPSCARE_VOLUME},alimiter=limit=0.98:attack=1:release=20:level=0"]
+
+
+def _louder_sound(path):
+    """jumpscare.wav boosted by JUMPSCARE_VOLUME, as a temp .wav made once. Falls back to the original."""
+    if not path or JUMPSCARE_VOLUME == 1.0 or not _ffmpeg():
+        return path
+    import tempfile
+    tag = hashlib.md5(f"{path}|{os.path.getmtime(path)}|{JUMPSCARE_VOLUME}".encode()).hexdigest()[:10]
+    out = os.path.join(tempfile.gettempdir(), f"chaos-scare-loud-{tag}.wav")
+    if not os.path.isfile(out):
+        r = subprocess.run([_ffmpeg(), "-v", "error", "-y", "-i", path, *_boost_filter(), out],
+                           capture_output=True, creationflags=0x08000000)
+        if r.returncode != 0 or not os.path.isfile(out):
+            log("WARNING: couldn't make the jumpscare sound louder, using it as it is")
+            return path
+    return out
+
+
+def _pick_jumpscare():
+    pics = _jumpscare_images()
+    if len(pics) > 1:
+        pics = [p for p in pics if p != _last_scare["img"]]
+    _last_scare["img"] = random.choice(pics) if pics else None
+    return _last_scare["img"]
 
 
 def _write_wav(filename, sr, frames):
@@ -1905,7 +2199,9 @@ OVERLAY_HTML = """<!doctype html><html><head><meta charset="utf-8">
 .fx{position:fixed;inset:0;display:none}
 #blind{background:radial-gradient(circle at 50% 50%,transparent 0 HOLEvh,#000 calc(HOLEvh + 1vh))}
 #fog{background:#fff}
-#scare{background:#000 center/cover no-repeat url(/jumpscare.png);color:red;font:bold 30vw sans-serif;align-items:center;justify-content:center}
+#scare.clip{background:none!important}
+#scare img,#scare video{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:contain;display:none}
+#scare{background:#000 center/contain no-repeat url(/jumpscare.png);color:red;font:bold 30vw sans-serif;align-items:center;justify-content:center}
 #scare .who{position:absolute;left:0;right:0;bottom:14vh;text-align:center;font:900 6vh 'Segoe UI',Arial,sans-serif;color:#fff;
   text-shadow:0 0 1.2vh #000,0 0 2.4vh #f00,0 .4vh 0 #000;padding:0 4vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #flash{background:#fff}
@@ -1997,7 +2293,7 @@ OVERLAY_HTML = """<!doctype html><html><head><meta charset="utf-8">
 <div id="dvd" class="fx"><div id="dvdlogo">DVD<small>CHAOS VIDEO</small></div></div>
 <div id="fakeban" class="fx"><div class="ico">!</div><div class="ttl">__BAN_TITLE__</div><div class="ln"></div><div class="msg">__BAN_TEXT__</div><div class="ln"></div><div class="btn">CONTINUE</div><div class="by"></div></div>
 <div id="bsod" class="fx"><b>:(</b><p>Your PC ran into a problem and needs to restart. We're just collecting some error info, and then we'll restart for you.</p><p>20% complete</p><small>Stop code: <span id="bsodcode">TOO_MANY_GIFTS</span></small></div>
-<div id="scare" class="fx"><span class="boo"></span><div class="who"></div></div><div id="flash" class="fx"></div>
+<div id="scare" class="fx"><img alt=""><video muted playsinline></video><span class="boo"></span><div class="who"></div></div><div id="flash" class="fx"></div>
 <div id="menu"></div>
 <div id="vote"></div>
 <div id="timers"></div>
@@ -2118,6 +2414,18 @@ function renderExtras(s){
   if(m&&grew)fitMenu();
 }
 let ver=null;
+// Jumpscare clip from assets/jumpscares: GIFs/PNGs in the <img>, videos in the <video> (muted - the desktop overlay
+// plays the sound). A new id means a new jumpscare, so the clip starts again from the beginning.
+let scareId=null;
+function showScare(j){
+  const box=$('scare'),img=box.querySelector('img'),vid=box.querySelector('video');
+  if(!j||!j.img){box.classList.remove('clip');img.style.display=vid.style.display='none';if(!j){scareId=null;vid.pause();}return;}
+  if(j.id===scareId)return;
+  scareId=j.id;box.classList.add('clip');
+  const url='/jumpscares/'+encodeURIComponent(j.img)+'?'+j.id;
+  if(/[.](webm|mp4)$/i.test(j.img)){img.style.display='none';vid.style.display='block';vid.src=url;vid.currentTime=0;vid.play().catch(()=>{});}
+  else{vid.pause();vid.style.display='none';img.style.display='block';img.src=url;}
+}
 function renderState(s){
   try{
     if(s.v){if(ver===null)ver=s.v;else if(s.v!==ver){location.reload();return;}}
@@ -2127,6 +2435,7 @@ function renderState(s){
     if(fx.fog)$('fog').style.opacity=Math.min(.85,fx.fog.left/2*.85);
     $('scare').style.display=fx.jumpscare?'flex':'none';
     $('scare').querySelector('.boo').textContent=s.image?'':'BOO!';
+    showScare(fx.jumpscare);
     if(fx.jumpscare)$('scare').querySelector('.who').textContent=fx.jumpscare.who?'Jumpscare from '+fx.jumpscare.who:'';
     $('flash').style.display=fx.flashbang?'block':'none';
     if(fx.flashbang)$('flash').style.opacity=fx.flashbang.alpha;
@@ -2167,6 +2476,7 @@ OVERLAY_VERSION = hashlib.md5(OVERLAY_HTML.encode("utf-8")).hexdigest()[:10]  # 
 
 
 def overlay_state():
+    image = bool(_find_file("jumpscare.png") or _jumpscare_images())  # disk checks before the lock, not inside it
     with lock:
         now = time.time()
         fx = {}
@@ -2183,6 +2493,9 @@ def overlay_state():
                 fx[n]["elapsed"] = round(elapsed, 3)
             elif n == "dvd":
                 fx[n].update(elapsed=round(elapsed, 3), x0=data[n]["x0"], y0=data[n]["y0"])
+            if n == "jumpscare":
+                fx[n]["img"] = (data.get(n) or {}).get("img")
+                fx[n]["id"] = (data.get(n) or {}).get("id")
             if n in NAMED_EFFECTS:
                 fx[n]["who"] = (data.get(n) or {}).get("who", "")
                 if n == "bsod":
@@ -2221,7 +2534,7 @@ def overlay_state():
                  "desc": MENU_INFO.get(n, ("", ""))[1], "secs": _menu_secs(n),
                  "icon": _gift_icon(GIFT_ICONS[n]) if n in GIFT_ICONS else None} for n in names]}
                 for i, (title, names) in enumerate(MENU_GROUPS)]
-        return {"effects": fx, "timers": timers, "banner": banner, "image": bool(_find_file("jumpscare.png")),
+        return {"effects": fx, "timers": timers, "banner": banner, "image": image,
                 "wheel": spin, "combo": streak, "top": top, "menu": menu_list,
                 "vote": voting, "v": OVERLAY_VERSION}
 
@@ -2579,6 +2892,23 @@ def _viewer_names(body, who):
     return [n for n in names if n and str(n).strip().lower() != creator]
 
 
+def _viewer_handles(body):
+    """Only the viewer's unique id / @handle in a webhook body - never a display name or nickname."""
+    parsed = _parse(body)
+    handles = [_find(parsed, k) for k in ("viewer_id", "viewer_username", "uniqueid")]
+    if not _creator_handle(parsed):  # a BetterTok action webhook: "username" is the viewer's @handle
+        handles.append(_find(parsed, "username"))
+    return [h for h in handles if h and str(h).strip()]
+
+
+def _is_test_viewer(body):
+    """True if a webhook body is one of BetterTok's test buttons (its exact made-up @handle)."""
+    parsed = _parse(body)
+    if _find(parsed, "viewer_username") or _find(parsed, "viewer_id"):
+        return False  # the live-feed shape: BetterTok never sends tests this way
+    return str(_find(parsed, "username") or "").strip() in TEST_HANDLES
+
+
 def _looks_like_follow(body):
     """True if a webhook body says it's a follow (its type/event names one)."""
     parsed = _parse(body)
@@ -2593,13 +2923,14 @@ def _creator_handle(parsed):
     return str(_find(parsed, "username") or "").strip().lower()
 
 
-OTHER_ROUTES = ["off", "status", "menu", "topsender", "chat", "vote", "follow", "jumpscares"]  # routes that don't fire an effect
+OTHER_ROUTES = ["off", "status", "menu", "topsender", "chat", "vote", "follow", "jumpscares", "party",
+                "command/jumpscare"]  # routes that don't fire an effect
 ROUTES = sorted(RANDOM_POOL) + ["random", "wheel", "chaos"] + OTHER_ROUTES
 ACTIVATE_ROUTES = set(ROUTES) - set(OTHER_ROUTES)
 # Routes with Discord names in them, or that can post @everyone in Discord. Only the panel (same address),
 # scripts and tools that aren't a web page get these: other websites open in your browser can't call or read
 # them, and no CORS headers go out on them. The effect routes stay open to web pages, as TikFinity needs.
-PRIVATE_ROUTES = {"status", "jumpscares", "jumpscares/reset", "jumpscares/announce"}
+PRIVATE_ROUTES = {"status", "jumpscares", "jumpscares/reset", "jumpscares/announce", "hooks/test"}
 
 
 # Files the overlay and panel load: address -> (file name, type, what to say if it's missing)
@@ -2780,6 +3111,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._reply(404, {"error": "no such gift picture"})
             with open(os.path.join(GIFTS_DIR, file), "rb") as f:
                 return self._send(200, f.read(), "image/png")
+        if name.startswith("jumpscares/") and name not in PRIVATE_ROUTES:  # not /jumpscares/reset or /announce
+            want = unquote(name[11:])  # the path arrives lower-cased
+            file = next((f for f in _jumpscare_images() if f.lower() == want), None)
+            if not file:  # only pictures in the folder, nothing else
+                return self._reply(404, {"error": "no such jumpscare picture"})
+            with open(os.path.join(JUMPSCARE_DIR, file), "rb") as f:
+                return self._send(200, f.read(), JUMPSCARE_TYPES[os.path.splitext(file)[1].lower()])
         if name in ASSET_FILES:
             file, ctype, missing = ASSET_FILES[name]
             path = _find_file(file)
@@ -2818,8 +3156,20 @@ class Handler(BaseHTTPRequestHandler):
             self._reply(200, {"ok": True, "voted": add_chat(_clean(user), text)})
         elif name == "vote":
             self._reply(200, {"ok": True, "options": start_vote()})
+        elif name == "party":  # smart-light party only (e.g. a BetterTok action for a new superfan); ?seconds= sets length
+            length = secs if secs and secs > 0 else PARTY_SECONDS
+            lights("start", name="party", seconds=round(min(length, 120), 2))
+            log(f"{time.strftime('%H:%M:%S')} - light party for {_clean(who) or 'someone'} ({length:g}s)")
+            self._reply(200, {"ok": True, "party": length, "lights": bool(LIGHTS_URL)})
+        elif name == "command/jumpscare":  # a BetterTok command action: counts like "!jumpscare" in Discord
+            names = _viewer_names(body, who) if body else [who]
+            ids = [n for n in names if n != who] + [who]  # viewer id / @handle before the display name
+            handles = _viewer_handles(body) if body else [(q.get(k) or [""])[0] for k in ("username", "uniqueid")]
+            self._reply(200, {"ok": True, "result": tiktok_jumpscare(ids, who, "BetterTok command",
+                                                                         _parse(body) if body else dict(q), handles)})
         elif name == "follow":  # BetterTok webhook for follows (fires config.json's "bettertok_follow")
-            self._reply(200, {"ok": True, "effect": on_follow(_viewer_names(body, who), _clean(who), "webhook")})
+            self._reply(200, {"ok": True, "effect": on_follow(_viewer_names(body, who), _clean(who), "webhook",
+                                                              _is_test_viewer(body))})
         elif name == "topsender":
             with lock:
                 top_show["until"] = time.time() + TOP_SENDER_SECONDS if senders else 0.0
@@ -2830,9 +3180,22 @@ class Handler(BaseHTTPRequestHandler):
                 now = time.time()
                 status = {"active": {n: max(0, round(e - now)) for n, e in active.items()},
                           "discord": discord_status["state"], "bettertok": bettertok_status["state"]}
+            # keyboard_checked: seconds since the watchdog's last test key got through (it only checks in-game)
+            status["hooks"] = {"keyboard_checked": round(now - hook_seen["kb"]) if hook_seen["kb"] else None,
+                               "mouse_hook_on": hook_info["mouse_on"], "put_back": hook_info["rehooks"],
+                               "game_in_front": focus["game"]}
             status["jumpscares"] = {"people": jumpscare_counts(), "max": DISCORD_MAX_PER_DAY,
                                     "announce": reset_announce_on()}
             self._reply(200, status)
+        elif name == "hooks/test":  # drops the keyboard hook the way Windows does, then checks the watchdog fixes it
+            if self.command != "POST":
+                return self._reply(405, {"error": "use POST"})
+            user32.PostThreadMessageW(hook_thread_id["id"], WM_APP_DROPHOOK, 0, 0)
+            time.sleep(0.2)
+            dropped = check_hooks(strikes=1)
+            time.sleep(0.3)
+            self._reply(200, {"after_drop": dropped, "after_put_back": check_hooks(strikes=1),
+                              "put_back": hook_info["rehooks"]})
         elif name == "jumpscares":
             self._reply(200, {"people": jumpscare_counts(), "max": DISCORD_MAX_PER_DAY, "announce": reset_announce_on()})
         elif name in ("jumpscares/reset", "jumpscares/announce"):
@@ -2856,7 +3219,8 @@ class Handler(BaseHTTPRequestHandler):
                 log(f"{time.strftime('%H:%M:%S')} - webhook /{name} for {gift} from {who or 'someone'} ignored:"
                     " gifts come from the BetterTok live feed (turn that BetterTok action off)")
                 return self._reply(200, {"ok": True, "effect": None, "skipped": "gifts come from the live feed"})
-            if body and not gift and _looks_like_follow(body) and follow_is_repeat(_viewer_names(body, who)):
+            if body and not gift and _looks_like_follow(body) and follow_is_repeat(_viewer_names(body, who),
+                                                                                   _is_test_viewer(body)):
                 log(f"{time.strftime('%H:%M:%S')} - follow from {who or 'someone'} (webhook /{name}) already fired today, skipped")
                 return self._reply(200, {"ok": True, "effect": None, "skipped": "already fired"})
             self._reply(200, {"ok": True, "effect": activate(name, secs, who, gift, counted=is_gift)})
@@ -2974,15 +3338,25 @@ def hook_thread(ready, result):
         if nCode == 0:
             try:
                 k = KBDLLHOOKSTRUCT.from_address(lParam)
-                if handle_key(k.scanCode, wParam in (0x100, 0x104), k.flags, k.dwExtraInfo):
+                # Apps that press a key for you (stream tools) sometimes send only the key's name, with no
+                # hardware code, so look the code up: otherwise their Ctrl+Alt+F flashbang would never match
+                sc = k.scanCode or user32.MapVirtualKeyW(k.vkCode, 0)  # MAPVK_VK_TO_VSC
+                if handle_key(sc, wParam in (0x100, 0x104), k.flags, k.dwExtraInfo):
                     return 1
             except Exception:
                 traceback.print_exc()
         return user32.CallNextHookEx(None, nCode, wParam, lParam)
 
     def mproc(nCode, wParam, lParam):
-        # mouse moves skip straight through
-        if nCode == 0 and wParam in (WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_MOUSEWHEEL):
+        # mouse moves skip straight through, except the watchdog's test nudge (1px and back, no app sees it)
+        if nCode == 0 and wParam == WM_MOUSEMOVE:
+            try:
+                if MSLLHOOKSTRUCT.from_address(lParam).dwExtraInfo == PROBE:
+                    hook_seen["mouse"] = time.time()
+                    return 1
+            except Exception:
+                traceback.print_exc()
+        elif nCode == 0 and wParam in (WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_MOUSEWHEEL):
             try:
                 m = MSLLHOOKSTRUCT.from_address(lParam)
                 if handle_mouse(wParam, m.flags, m.dwExtraInfo):
@@ -3005,13 +3379,35 @@ def hook_thread(ready, result):
     if not result["hook"]:
         return
     user32.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
+    kb_hook = result["hook"]
     mouse_hook = None
     raw_on = False
     raw_buf = RAWINPUT()
     raw_size = wt.UINT()
     header_size = ctypes.sizeof(RAWINPUTHEADER)
+
+    def put_back(which, old, kind):
+        """Hooks only work from the thread that set them, so the watchdog asks this thread to do it."""
+        user32.UnhookWindowsHookEx(old)  # fails harmlessly if Windows already removed it
+        new = user32.SetWindowsHookExW(kind, callback if kind == 13 else mcallback, module, 0)
+        hook_info["rehooks"] += 1
+        hook_info["last_rehook"] = time.time()
+        log(f"{time.strftime('%H:%M:%S')} - WARNING: Windows removed the {which} hook (it answered too slowly) - "
+            + ("put it back" if new else "putting it back failed, trying again in a few seconds"))
+        return new
+
     # hooks need a message loop on their own thread
     while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+        if msg.message == WM_APP_REHOOK:
+            if msg.wParam & 1:
+                kb_hook = put_back("keyboard", kb_hook, 13) or kb_hook
+            if msg.wParam & 2 and mouse_hook:
+                mouse_hook = put_back("mouse", mouse_hook, 14) or None
+            hook_info["mouse_on"] = bool(mouse_hook)
+            continue
+        if msg.message == WM_APP_DROPHOOK:  # test only: what Windows does to a slow hook
+            user32.UnhookWindowsHookEx(kb_hook)
+            continue
         if msg.message == WM_APP_MOUSEHOOK:
             want_hook, want_raw = bool(msg.wParam & 1), bool(msg.wParam & 2)
             if want_hook and not mouse_hook:
@@ -3021,6 +3417,7 @@ def hook_thread(ready, result):
             elif not want_hook and mouse_hook:
                 user32.UnhookWindowsHookEx(mouse_hook)
                 mouse_hook = None
+            hook_info["mouse_on"] = bool(mouse_hook)
             if want_raw != raw_on and raw_hwnd:
                 dev = RAWINPUTDEVICE(1, 2, 0x100 if want_raw else 0x1, raw_hwnd if want_raw else None)
                 if user32.RegisterRawInputDevices(ctypes.byref(dev), 1, ctypes.sizeof(dev)):
@@ -3102,17 +3499,40 @@ def run_popups():
     detail.pack(padx=40, pady=(2, 16))
     banner = click_through(win)
 
-    scare_img = None
-    path = _find_file("jumpscare.png")
-    if path:
+    def load_scare(path):
         try:
             img = tk.PhotoImage(file=path)
             zoom = max(1, min(sw // img.width(), sh // img.height()))
             shrink = max(1, -(-img.width() // sw), -(-img.height() // sh))
-            scare_img = img.zoom(zoom) if zoom > 1 else img.subsample(shrink)
+            return img.zoom(zoom) if zoom > 1 else img.subsample(shrink)
         except Exception:
-            log("WARNING: couldn't load jumpscare.png")
-    sound = _find_file("jumpscare.wav")
+            log(f"WARNING: couldn't load {os.path.basename(path)}")
+            return None
+
+    # Jumpscare clips: decoded once, in the background, into small compressed frames (see-through parts turned into
+    # the window's see-through colour), so starting one never lags the game. clip file -> ([(frame, secs)], sound)
+    scare_clips = {}
+
+    def load_clips():
+        import zlib
+        for f in _jumpscare_images():
+            path = os.path.join(JUMPSCARE_DIR, f)
+            try:
+                frames = [(zlib.compress(ppm, 1), secs) for ppm, secs in _clip_frames(path, int(sw * .9), int(sh * .9))]
+                if not frames:
+                    raise RuntimeError("no frames")
+                scare_clips[f] = (frames, _clip_sound(path))
+                if len(frames) > 1:  # a still picture keeps the normal jumpscare length
+                    jumpscare_seconds[f] = min(JUMPSCARE_MAX_SECONDS, max(1.0, sum(s for _, s in frames)))
+            except Exception as e:
+                log(f"WARNING: couldn't load jumpscare {f}: {e}")
+        if scare_clips:
+            log(f"  jumpscares: {len(scare_clips)} clip(s) ready")
+
+    threading.Thread(target=load_clips, daemon=True).start()
+    path = _find_file("jumpscare.png")
+    scare_img = load_scare(path) if path else None
+    sound = _louder_sound(_find_file("jumpscare.wav"))
     heartbeat = _find_file("heartbeat.mp3")
     creeper_sound = _find_file("creeper.wav") or flash["creeper"]
 
@@ -3121,7 +3541,7 @@ def run_popups():
     KEY = "#ff00ff"  # this colour is see-through in the windows that use it
     wins = {n: overlay_window(bg, key) for n, bg, key in (
         ("blind", "#000000", KEY), ("fog", "#ffffff", None),
-        ("flashbang", "#ffffff", None), ("jumpscare", "#000000", None),
+        ("flashbang", "#ffffff", None), ("jumpscare", "#000000", KEY),
         ("fakeban", "#0b0b12", None), ("bsod", "#0078d7", None), ("blink", KEY, KEY),
         ("lowhp", "#b00000", KEY), ("lowhp2", "#b00000", KEY), ("lowhp3", "#b00000", KEY),
         ("creeper", KEY, KEY), ("creeper_face", KEY, KEY), ("dvd", KEY, KEY))}
@@ -3129,11 +3549,15 @@ def run_popups():
     c.pack()
     r = sh * BLIND_HOLE
     c.create_oval(sw / 2 - r, sh / 2 - r, sw / 2 + r, sh / 2 + r, fill="#ff00ff", outline="#ff00ff")
+    scare_still = tk.Frame(wins["jumpscare"], bg="#000000", width=sw, height=sh)  # the old full-screen jumpscare
+    scare_still.place(x=0, y=0)
     if scare_img:
-        tk.Label(wins["jumpscare"], image=scare_img, bg="#000000").place(relx=0.5, rely=0.5, anchor="center")
+        tk.Label(scare_still, image=scare_img, bg="#000000").place(relx=0.5, rely=0.5, anchor="center")
     else:
-        tk.Label(wins["jumpscare"], text="BOO!", font=("Segoe UI", 200, "bold"), fg="#ff0000",
+        tk.Label(scare_still, text="BOO!", font=("Segoe UI", 200, "bold"), fg="#ff0000",
                  bg="#000000").place(relx=0.5, rely=0.5, anchor="center")
+    scare_pic = tk.Label(wins["jumpscare"], bg=KEY, bd=0)  # a clip plays here, over the game
+    scare_anim = {"frames": None, "i": 0, "next": 0.0, "img": None}
     scare_by = tk.Label(wins["jumpscare"], text="", font=("Segoe UI", max(18, int(sh * .045)), "bold"),
                         fg="#ffffff", bg="#000000", padx=int(sh * .02))  # who sent it, along the bottom
 
@@ -3287,12 +3711,24 @@ def run_popups():
         elif name == "bsod":
             bsod_code.config(text=f"Stop code: {_stop_code(who)}")
         if name == "jumpscare":
+            clip = scare_clips.get((info or {}).get("img"))
+            if clip:
+                wins["jumpscare"].configure(bg=KEY)
+                scare_still.place_forget()
+                scare_anim.update(frames=clip[0], i=-1, next=0.0)
+                update_scare()
+                scare_pic.place(relx=0.5, rely=0.5, anchor="center")
+            else:
+                scare_anim["frames"] = None
+                wins["jumpscare"].configure(bg="#000000")
+                scare_pic.place_forget()
+                scare_still.place(x=0, y=0)
             if who:
                 scare_by.config(text=f"Jumpscare from {who}")
                 scare_by.place(relx=0.5, rely=0.93, anchor="center")
             else:
                 scare_by.place_forget()
-            play(sound)
+            play(clip[1] if clip and clip[1] else sound)
         elif name == "lowhp":
             play(heartbeat)
             state["heart_at"] = time.time()
@@ -3317,6 +3753,18 @@ def run_popups():
             hide(hwnds[extra])
         if name == "lowhp":
             mci("close heart", None, 0, None)
+
+    def update_scare():
+        """Shows the next frame of the playing jumpscare clip when its time is up (the last frame stays)."""
+        import zlib
+        frames = scare_anim["frames"]
+        if not frames or time.time() < scare_anim["next"] or scare_anim["i"] >= len(frames) - 1:
+            return
+        scare_anim["i"] += 1
+        frame, secs = frames[scare_anim["i"]]
+        scare_anim["img"] = tk.PhotoImage(data=zlib.decompress(frame), format="ppm")
+        scare_pic.config(image=scare_anim["img"])
+        scare_anim["next"] = max(scare_anim["next"], time.time() - .1) + secs
 
     def update_creeper(elapsed):
         if elapsed < CREEPER_FUSE:
@@ -3378,7 +3826,9 @@ def run_popups():
                     start_screen(n, started)
                     screens[n] = started
                     new = True
-                if n == "creeper":
+                if n == "jumpscare":
+                    update_scare()
+                elif n == "creeper":
                     update_creeper(spent[n])
                 elif n == "dvd" and started:
                     update_dvd(spent[n], started)
@@ -3394,7 +3844,7 @@ def run_popups():
                 show(banner)  # keep the banner above the effects
         except Exception:
             traceback.print_exc()
-        root.after(16 if "dvd" in screens else 30 if screens.keys() & {"flashbang", "blink", "creeper"} else 50, poll)
+        root.after(16 if screens.keys() & {"dvd", "jumpscare"} else 30 if screens.keys() & {"flashbang", "blink", "creeper"} else 50, poll)
 
     poll()
     root.mainloop()
@@ -3461,9 +3911,11 @@ def main():
 
     threading.Thread(target=watcher, daemon=True).start()
     threading.Thread(target=focus_watcher, daemon=True).start()
+    threading.Thread(target=hook_watchdog, daemon=True).start()
     threading.Thread(target=memory_watcher, daemon=True).start()
     threading.Thread(target=discord_bot, daemon=True).start()
     threading.Thread(target=bettertok_events, daemon=True).start()
+    threading.Thread(target=_lights_worker, daemon=True).start()
     threading.Thread(target=vote_loop, daemon=True).start()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:

@@ -50,6 +50,15 @@ no webhook actions to set up, and nothing in BetterTok can quietly stop them fir
 5. Optional, so BetterTok's **test follow** works too: it only goes to actions, not the live events. Add a Follow
    action with a webhook to `http://127.0.0.1:8766/follow`.
 
+TikTok viewers can use the Discord jumpscare too. `!jumpscare` in TikTok chat counts exactly like `!jumpscare` in
+Discord: same effect, and the same 3 a day per person, shown in the test panel's jumpscare list. It works on its own
+while the live events are connected. Without them, make a BetterTok command action send a webhook to
+`http://127.0.0.1:8766/command/jumpscare`. Having both is fine: the same viewer's command only counts once.
+
+Only superfans (TikTok's paid LIVE subscribers) can use it. BetterTok marks them on every comment, so this needs no
+setup. Fan club members who don't pay aren't superfans. Anyone else gets `isn't a superfan` in the log and keeps their
+3. To let someone in by hand, add them to `superfans` in `config.json`, like `["@handle"]`.
+
 Each viewer's follow fires once a day, even if they unfollow and follow again, or it arrives from both the live
 events and a webhook. While the live events are connected, gift webhooks from BetterTok are ignored, so an old
 gift action left switched on can't fire a second effect (the window says so when it happens). Everything Fortnite
@@ -75,6 +84,7 @@ because it can hold your Discord token and BetterTok key.
 | `discord_channel_id` | The Discord channel it watches. Optional |
 | `bettertok_api_key` | Your BetterTok Developer API key, for [BetterTok live events](#bettertok-live-events). Optional |
 | `bettertok_gifts` | Gift name to effect, like `{"Heart Me": "random", "Rose": "invert"}` |
+| `superfans` | TikTok @handles (not display names) allowed to use `!jumpscare` even if BetterTok doesn't say they're a superfan |
 | `bettertok_follow` | The effect a follow fires, like `"random"`. Blank means nothing |
 | `reports_folder` | Where reports and logs go. Blank uses `Stream Reports` here |
 | `clips_folder` | Where clips go. Blank uses `Clips` here |
