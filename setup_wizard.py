@@ -166,7 +166,9 @@ def build_config(existing, apps, chaos, boost, clips, reports, recordings, token
     """The new config.json. Anything not on this window is kept as it was."""
     config = dict(existing)
     config["apps"] = apps
-    config["start_stream"] = {"fortnite_chaos": bool(chaos), "game_boost": bool(boost)}
+    old = existing.get("start_stream") if isinstance(existing.get("start_stream"), dict) else {}
+    # other switches in start_stream (power_plan, set on this window) are kept
+    config["start_stream"] = dict(old, fortnite_chaos=bool(chaos), game_boost=bool(boost))
     config["clips_folder"] = clips.strip()
     config["reports_folder"] = reports.strip()
     config["recordings_folders"] = [r for r in recordings if r.strip()]
@@ -413,6 +415,9 @@ class Wizard:
         self.boost = self.tk.BooleanVar(value=settings.get("game_boost", True))
         self.ttk.Checkbutton(box, text="Fortnite Chaos", variable=self.chaos).grid(sticky="w")
         self.ttk.Checkbutton(box, text="Game Boost (asks before closing anything)", variable=self.boost).grid(sticky="w")
+        self.power = self.tk.BooleanVar(value=settings.get("power_plan", False))
+        self.ttk.Checkbutton(box, text="High performance power plan while live (End Stream puts yours back)",
+                             variable=self.power).grid(sticky="w")
         names, fullscreen = saved_games(self.config)
         self.ttk.Label(box, text="Games Fortnite Chaos works in (names from Task Manager's Details tab, "
                                  "split by commas)").grid(sticky="w", pady=(10, 2))
@@ -549,6 +554,7 @@ class Wizard:
                                list(self.recordings.get(0, "end")), self.token.get(), self.channel.get(),
                                self.bt_key.get(), self.bt_gifts.get(), self.bt_follow.get(),
                                games_setting(self.games.get(), self.any_fullscreen.get()))
+            new["start_stream"]["power_plan"] = bool(self.power.get())
             self.changed = new != self.config
             if self.changed:
                 save_config(new, self.config_path)

@@ -22,7 +22,14 @@ function Get-StreamApps {
 }
 
 function Scripts($pattern) {
-    Get-CimInstance Win32_Process -Filter "Name like 'python%' or Name = 'node.exe'" | Where-Object { $_.CommandLine -match $pattern -and $_.CommandLine -notmatch '--child' }
+    Get-CimInstance Win32_Process -Filter "Name like 'python%' or Name = 'node.exe' or Name = 'fortnite_chaos.exe'" | Where-Object { $_.CommandLine -match $pattern -and $_.CommandLine -notmatch '--child|--companion' }
+}
+
+# Fortnite Chaos is fortnite_chaos.exe (the Rust version). Without the .exe in this folder, the Python one runs instead.
+function Start-Chaos($style = 'Normal') {
+    $exe = Join-Path $Programs 'fortnite_chaos.exe'
+    if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe -WorkingDirectory $Programs -WindowStyle $style }
+    else { Start-Process cmd -ArgumentList '/k', "title Fortnite Chaos && cd /d `"$Programs`" && py -3 fortnite_chaos.py" -WindowStyle $style }
 }
 
 function Start-App($process, $shortcut, $label) {
@@ -62,7 +69,7 @@ if ($Settings.fortnite_chaos -eq $false) { Write-Host '  Fortnite Chaos is turne
 elseif ($chaos.Count -eq 1) { Write-Host '  Fortnite Chaos already running' -ForegroundColor Gray }
 else {
     if ($chaos.Count -gt 1) {  # duplicates cancel each other out - restart with just one
-        # Close each whole copy: its crash restarter's --child python (which holds the port) and its window too,
+        # Close each whole copy: its crash restarter's --child copy (which holds the port) and its window too,
         # not just the restarter, or the child keeps running and the new copy finds the port taken.
         foreach ($c in $chaos) {
             $root = $c
@@ -76,7 +83,7 @@ else {
         }
         Start-Sleep -Milliseconds 500
     }
-    Start-Process cmd -ArgumentList '/k', "title Fortnite Chaos && cd /d `"$Programs`" && py -3 fortnite_chaos.py"
+    Start-Chaos
     Write-Host '  Started Fortnite Chaos' -ForegroundColor Green
 }
 
@@ -117,6 +124,26 @@ if ($done) { Write-Host "  TikTok LIVE Studio set to High priority ($done proces
 elseif ($opened -and $Settings.game_boost -ne $false) { Write-Host '  TikTok LIVE Studio is open - Game Boost (as admin) gives it priority next' -ForegroundColor Gray }
 elseif ($opened) { Write-Host '  TikTok LIVE Studio is open, but High priority needs admin - run focus_tiktok_live_studio.bat as admin' -ForegroundColor Yellow }
 else { Write-Host "  TikTok LIVE Studio didn't open within a minute - run focus_tiktok_live_studio.bat later for High priority" -ForegroundColor Yellow }
+}
+
+# Optional (setup: "High performance power plan while live"): the fastest power plan while streaming, so the CPU
+# never slows itself down mid-stream. The plan you had is saved, and End Stream puts it back.
+if ($Settings.power_plan -eq $true) {
+    $planFile = Join-Path $env:LOCALAPPDATA 'GameBoost\power-plan.txt'
+    $current = ((powercfg /getactivescheme) -replace '.*GUID: ([0-9a-f-]+).*', '$1').Trim()
+    $plans = @(powercfg /list | Select-String 'Ultimate Performance|High performance')
+    # Ultimate Performance first when the PC has both (powercfg lists them in no set order)
+    $high = ($plans | Where-Object { $_.Line -match 'Ultimate Performance' } | Select-Object -First 1)
+    if (-not $high) { $high = $plans | Select-Object -First 1 }
+    if ($high -and $current) {
+        $highGuid = ($high.Line -replace '.*GUID: ([0-9a-f-]+).*', '$1').Trim()
+        if ($highGuid -ne $current) {
+            New-Item -ItemType Directory -Force (Split-Path $planFile) | Out-Null
+            if (-not (Test-Path $planFile)) { Set-Content $planFile $current }  # keep the real one if this runs twice
+            powercfg /setactive $highGuid
+            Write-Host "  Power plan: $(($high.Line -replace '.*\((.+)\).*', '$1').Trim()) while live" -ForegroundColor Green
+        } else { Write-Host '  Power plan already on high performance' -ForegroundColor Gray }
+    } else { Write-Host "  No high performance power plan on this PC - left it as it is" -ForegroundColor Gray }
 }
 
 # Game Boost last, as admin, once everything above is open (it asks Y/N in its own window)

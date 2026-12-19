@@ -24,7 +24,7 @@ function Close-Script($pattern, $label) {
     $found = $false
     Get-CimInstance Win32_Process -Filter "Name = 'cmd.exe'" | Where-Object { $_.CommandLine -match $pattern } |
         ForEach-Object { taskkill /T /F /PID $_.ProcessId | Out-Null; $found = $true }
-    Get-CimInstance Win32_Process -Filter "Name like 'python%' or Name = 'node.exe' or Name = 'py.exe'" |
+    Get-CimInstance Win32_Process -Filter "Name like 'python%' or Name = 'node.exe' or Name = 'py.exe' or Name = 'fortnite_chaos.exe'" |
         Where-Object { $_.CommandLine -match $pattern } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force; $found = $true }
     if ($found) { Write-Host "  Closed $label" -ForegroundColor Green } else { Write-Host "  $label wasn't running" -ForegroundColor Gray }
 }
@@ -52,6 +52,15 @@ if (Test-Path $pausedList) {
     try { Start-Process (Join-Path $Programs 'Game Boost.bat') -ArgumentList 'undo' -Verb RunAs -Wait -ErrorAction Stop } catch { }
     if (Test-Path $pausedList) { Write-Host "  Windows services are still paused (admin prompt declined?) - a reboot puts them back" -ForegroundColor Yellow }
     else { Write-Host '  Put back the Windows services Game Boost paused' -ForegroundColor Green }
+}
+
+# the power plan Start Stream switched from (only if "power_plan" is on in setup)
+$planFile = Join-Path $env:LOCALAPPDATA 'GameBoost\power-plan.txt'
+if (Test-Path $planFile) {
+    $old = (Get-Content $planFile -Raw).Trim()
+    powercfg /setactive $old
+    if ($LASTEXITCODE -eq 0) { Remove-Item $planFile; Write-Host '  Put your power plan back' -ForegroundColor Green }
+    else { Write-Host "  Couldn't put the power plan back - choose it in Settings > System > Power" -ForegroundColor Yellow }
 }
 
 $apps = @(Get-StreamApps)

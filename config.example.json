@@ -17,7 +17,8 @@
   "games": ["FortniteClient-Win64-Shipping", "fullscreen"],
   "start_stream": {
     "fortnite_chaos": true,
-    "game_boost": true
+    "game_boost": true,
+    "power_plan": false
   },
   "apps": [
     {

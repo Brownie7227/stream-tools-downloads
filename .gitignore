@@ -4,6 +4,7 @@
 !.gitignore
 !.gitattributes
 !README.md
+!RUST.md
 !VERSION
 !SETUP.bat
 !Make Release.bat
@@ -36,3 +37,14 @@
 !assets/LuckiestGuy-Regular.ttf
 !assets/gifts/
 !assets/gifts/*.png
+
+# Rust version (private: publish_public.py leaves it out; friends get the built .exe from the release)
+!fortnite_chaos_rust/
+!fortnite_chaos_rust/.gitignore
+!fortnite_chaos_rust/Cargo.toml
+!fortnite_chaos_rust/Cargo.lock
+!fortnite_chaos_rust/*.bat
+!fortnite_chaos_rust/src/
+!fortnite_chaos_rust/src/*.rs
+!fortnite_chaos_rust/templates/
+!fortnite_chaos_rust/templates/*

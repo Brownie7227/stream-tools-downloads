@@ -27,8 +27,15 @@ function Get-Http($url) {
 }
 
 function Scripts($pattern) {
-    Get-CimInstance Win32_Process -Filter "Name like 'python%' or Name = 'node.exe'" |
-        Where-Object { $_.CommandLine -match $pattern -and $_.CommandLine -notmatch '--child' } | Sort-Object CreationDate
+    Get-CimInstance Win32_Process -Filter "Name like 'python%' or Name = 'node.exe' or Name = 'fortnite_chaos.exe'" |
+        Where-Object { $_.CommandLine -match $pattern -and $_.CommandLine -notmatch '--child|--companion' } | Sort-Object CreationDate
+}
+
+# Fortnite Chaos is fortnite_chaos.exe (the Rust version). Without the .exe in this folder, the Python one runs instead.
+function Start-Chaos($style = 'Normal') {
+    $exe = Join-Path $Programs 'fortnite_chaos.exe'
+    if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe -WorkingDirectory $Programs -WindowStyle $style }
+    else { Start-Process cmd -ArgumentList '/k', "title Fortnite Chaos && cd /d `"$Programs`" && py -3 fortnite_chaos.py" -WindowStyle $style }
 }
 
 Write-Host ''
@@ -41,16 +48,16 @@ $chaos = @(Scripts 'fortnite_chaos')
 if ($chaos.Count -gt 1) {
     Report 'bad' "$($chaos.Count) copies of Fortnite Chaos are running (they cancel each other out)."
     if (Ask 'Close all of them so you can start one fresh?') {
-        $chaos | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+        $chaos | ForEach-Object { taskkill /T /F /PID $_.ProcessId | Out-Null }  # /T: its crash restarter's --child copy too
         Start-Sleep -Milliseconds 500
-        Start-Process cmd -ArgumentList '/k', "cd /d `"$Programs`" && py -3 fortnite_chaos.py" -WindowStyle Minimized
+        Start-Chaos 'Minimized'
         Start-Sleep -Seconds 4
         Write-Host '       Started one fresh copy.' -ForegroundColor Gray
     }
 } elseif ($chaos.Count -eq 0) {
     Report 'bad' 'Fortnite Chaos is not running.'
     if (Ask 'Start it now?') {
-        Start-Process cmd -ArgumentList '/k', "cd /d `"$Programs`" && py -3 fortnite_chaos.py" -WindowStyle Minimized
+        Start-Chaos 'Minimized'
         Start-Sleep -Seconds 4
     }
 } else {

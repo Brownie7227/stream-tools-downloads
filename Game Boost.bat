@@ -34,9 +34,10 @@ $AskAboveCPU = 1
 # your audio/camera/stream tools, and the bits of Windows that keep the desktop working.
 # Names as Task Manager's Details tab shows them, without ".exe".
 $Keep = @(
-    'TikTok LIVE Studio', 'MediaSDK_Server', 'bettertok-desktop', 'Spotify', 'node', 'python', 'pythonw', 'py',
+    'TikTok LIVE Studio', 'MediaSDK_Server', 'bettertok-desktop', 'Spotify', 'node', 'fortnite_chaos', 'python', 'pythonw', 'py',
     'Discord', 'FortniteClient-Win64-Shipping', 'FortniteClient-Win64-Shipping_EAC_EOS', 'FortniteLauncher', 'EasyAntiCheat', 'EasyAntiCheat_EOS', 'EOSOverlayRenderer-Win64-Shipping', 'EpicOnlineServicesUserHelper',
-    'Elgato.WaveLink', 'WaveLinkSE', 'Camera Hub', 'StreamDeck', 'NVIDIA Broadcast', 'TikFinity', 'Streamer.bot', 'obs64',
+    'vodka', 'vodka-launcher',
+    'adb', 'Elgato.WaveLink', 'WaveLinkSE', 'ElgatoAudioControlServer', 'ElgatoAudioControlServerWatcher', 'Camera Hub', 'StreamDeck', 'NVIDIA Broadcast', 'TikFinity', 'Streamer.bot', 'obs64',
     'explorer', 'dwm', 'powershell', 'cmd', 'conhost', 'WindowsTerminal', 'OpenConsole', 'Memory Compression', 'System',
     'ShellExperienceHost', 'StartMenuExperienceHost', 'SearchHost', 'TextInputHost', 'ctfmon', 'sihost', 'audiodg',
     'SecurityHealthSystray', 'msedgewebview2', 'csrss', 'winlogon', 'wininit', 'lsass', 'services', 'smss',
@@ -54,7 +55,7 @@ function Get-StreamApps {
 }
 # the apps you chose for Start Stream are never asked about either
 $Keep += @(Get-StreamApps | ForEach-Object { $_.process })
-# Python runs Fortnite Chaos, and can be called python3.13 and the like depending on how it was installed
+# Python can run Fortnite Chaos too, and can be called python3.13 and the like depending on how it was installed
 $Keep += @(Get-Process | Where-Object { $_.Name -like 'python*' } | ForEach-Object { $_.Name } | Sort-Object -Unique)
 
 # Helpers installed in the same folder as a kept app are kept too (e.g. Stream Deck's QtWebEngineProcess).

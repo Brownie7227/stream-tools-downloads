@@ -16,7 +16,7 @@ Windows tools for streaming Fortnite on TikTok LIVE. Viewer gifts trigger chaos 
 
 ## Setup
 
-No GitHub account needed.
+No GitHub account needed. There's also a Rust version that needs no Python: see [RUST.md](RUST.md).
 
 1. Click **Code > Download ZIP** on this page. Unzip it somewhere you'll keep it.
 2. Double-click `SETUP.bat`. It installs what's missing, then opens a window where you choose the apps Start Stream
